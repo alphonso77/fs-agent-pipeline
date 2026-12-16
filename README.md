@@ -1,6 +1,6 @@
 # fs-agent-pipeline
 
-A role-specialized, multi-agent pipeline for the software development lifecycle, built on LangGraph and LangChain. Each agent owns one stage: planning, design, coding, review, QA and release summaries. A supervisor written in plain code enforces stage order, retry caps and budget.
+A role-specialized, multi-agent pipeline for the software development lifecycle, orchestrated with LangGraph. Each agent owns one stage: planning, design, coding, review, QA and release summaries. A supervisor written in plain code enforces stage order, retry caps and budget.
 
 **Status:** early development. The design is settled; the code is being built in milestones.
 
@@ -25,6 +25,21 @@ node bin/fsa.js run         # lists the pipeline graphs
 ```
 
 Settings live in `~/.config/fsa/<profile>.env` (or `FSA_CONFIG_DIR`), never in the repo; a variable set in the shell overrides the file. `--profile <name>` or `FSA_PROFILE` picks the profile, `studio` by default.
+
+## Models per role
+
+Each role (planner, architect, the three reviewers, judge, QA, summarizer) names a provider and model in config; the coder role names a runner (headless Claude Code or an API agent loop). Built-in defaults live in `src/models/config.ts`; `~/.config/fsa/models.json` overrides any part of them, a role at a time:
+
+```json
+{
+  "roles": { "reviewer_independent": { "provider": "ollama", "model": "some-local-coder", "think": true } },
+  "budget": { "monthlyUsd": 100 }
+}
+```
+
+- **Claude** goes through the official Anthropic SDK, with an `effort` per role and server-side fallback if a model declines a request. Each call reserves its worst-case cost first, so calls running in parallel can't pass the monthly cap together; the real cost, priced per model attempt, is recorded after.
+- **Local models** go through Ollama on loopback. Thinking, when on, has a token cap; if the model runs out of thinking room, a second call makes it answer from what it reasoned so far. One time limit covers a call and its retries while a model is being swapped in or out. At the end of a run, the machine's resident model is loaded again if another one replaced it.
+- **Per run:** a cap on tokens across all providers and on the number of local calls.
 
 ## Development
 

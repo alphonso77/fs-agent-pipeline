@@ -1,0 +1,203 @@
+import type { ModelsConfig, OllamaRoleConfig } from './config.js';
+import { type RunBudget, estimateTokens } from './budget.js';
+import { type ChatMessage, type ChatModel, type ChatRequest, type ChatResult, type TokenUsage, ZERO_USAGE } from './types.js';
+
+export interface OllamaDeps {
+  fetch: typeof fetch;
+  /** Loopback URL of the local Ollama server. */
+  baseUrl: string;
+  local: ModelsConfig['local'];
+  run: RunBudget;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  /** Called before each retry, for logging. */
+  onRetry?: (attempt: number, reason: string) => void;
+}
+
+interface OllamaChatResponse {
+  model?: string;
+  message?: { content?: string; thinking?: string };
+  done_reason?: string;
+  prompt_eval_count?: number;
+  eval_count?: number;
+}
+
+export class OllamaHttpError extends Error {
+  constructor(
+    readonly status: number,
+    body: string,
+  ) {
+    super(`Ollama answered HTTP ${status}: ${body.slice(0, 200)}`);
+    this.name = 'OllamaHttpError';
+  }
+}
+
+const sleepReal = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Failures worth retrying: a 5xx, or a refused or dropped connection (fetch's TypeError). These
+ * are what a model swap looks like from outside. A 4xx (such as an unknown model), a reply that
+ * isn't JSON, and running out of time are not retried.
+ */
+function retryable(err: unknown): boolean {
+  if (err instanceof OllamaHttpError) return err.status >= 500;
+  return err instanceof TypeError;
+}
+
+/**
+ * A local model through Ollama's native chat API. Thinking, when on, is capped: if the model
+ * spends its thinking allowance without answering, a second call without thinking forces an
+ * answer from what it reasoned so far. Local calls cost nothing, but count against the run's
+ * token cap and its local call limit.
+ */
+export class OllamaChatModel implements ChatModel {
+  readonly provider = 'ollama';
+  readonly model: string;
+
+  constructor(
+    private readonly cfg: OllamaRoleConfig,
+    private readonly deps: OllamaDeps,
+  ) {
+    this.model = cfg.model;
+  }
+
+  async chat(req: ChatRequest): Promise<ChatResult> {
+    const { local, run } = this.deps;
+    const inputEstimate = estimateTokens((req.system ?? '') + req.messages.map((m) => m.content).join('\n'));
+    const messages = [...(req.system ? [{ role: 'system' as const, content: req.system }] : []), ...req.messages];
+
+    if (!this.cfg.think) {
+      const r = await this.call(messages, false, req.maxTokens, inputEstimate);
+      return this.result(r.message?.content ?? '', r, r.done_reason === 'length' ? 'max_tokens' : 'complete');
+    }
+
+    // Thinking and the answer share num_predict, so the first call allows the thinking cap
+    // plus room for an answer.
+    const firstLimit = Math.min(req.maxTokens, local.maxThinkingTokens + local.maxAnswerTokens);
+    const first = await this.call(messages, true, firstLimit, inputEstimate);
+    const answer = first.message?.content ?? '';
+    if (answer.trim() || first.done_reason !== 'length') {
+      return this.result(answer, first, first.done_reason === 'length' ? 'max_tokens' : 'complete');
+    }
+
+    // The cap was hit while still thinking: ask for the answer, handing back the reasoning so far.
+    // That call re-sends the input plus the reasoning, and is held against the run cap like any other.
+    const thinking = first.message?.thinking ?? '';
+    const answerLimit = Math.min(local.maxAnswerTokens, req.maxTokens);
+    const forced: ChatMessage[] = [
+      ...req.messages,
+      {
+        role: 'user',
+        content: `You ran out of time to think. Your reasoning so far:\n\n${thinking}\n\nGive your final answer now, in the format asked for, based on that reasoning.`,
+      },
+    ];
+    const second = await this.call(
+      [...(req.system ? [{ role: 'system' as const, content: req.system }] : []), ...forced],
+      false,
+      answerLimit,
+      inputEstimate + estimateTokens(thinking),
+    );
+    return this.result(second.message?.content ?? '', second, 'forced_answer', first);
+  }
+
+  private result(text: string, r: OllamaChatResponse, finish: ChatResult['finish'], earlier?: OllamaChatResponse): ChatResult {
+    const usage: TokenUsage = {
+      inputTokens: (r.prompt_eval_count ?? 0) + (earlier?.prompt_eval_count ?? 0),
+      outputTokens: (r.eval_count ?? 0) + (earlier?.eval_count ?? 0),
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    };
+    return { text, provider: this.provider, model: r.model || this.model, usage, costUsd: 0, finish };
+  }
+
+  /**
+   * One chat call: it holds its largest possible use against the run's token cap, counts as one
+   * local call, is retried across a model swap, and then records its real use.
+   */
+  private async call(messages: Array<{ role: string; content: string }>, think: boolean, numPredict: number, inputEstimate: number): Promise<OllamaChatResponse> {
+    const { run } = this.deps;
+    const hold = run.reserve(inputEstimate, numPredict);
+    try {
+      run.startLocalCall();
+    } catch (err) {
+      run.settle(hold, ZERO_USAGE);
+      throw err;
+    }
+    const body = JSON.stringify({ model: this.model, messages, stream: false, think, options: { num_predict: numPredict } });
+    let r: OllamaChatResponse;
+    try {
+      r = await withSwapRetry(this.deps, async (signal) => {
+        const res = await this.deps.fetch(new URL('/api/chat', this.deps.baseUrl), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body,
+          signal,
+        });
+        if (!res.ok) throw new OllamaHttpError(res.status, await res.text());
+        return (await res.json()) as OllamaChatResponse;
+      });
+    } catch (err) {
+      // Local calls cost nothing; a failed one releases its hold without counting tokens.
+      run.settle(hold, ZERO_USAGE);
+      throw err;
+    }
+    run.settle(hold, { inputTokens: r.prompt_eval_count ?? 0, outputTokens: r.eval_count ?? 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    return r;
+  }
+}
+
+export class LocalCallTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`Local model call did not finish within ${Math.round(ms / 1000)} s, retries included`);
+    this.name = 'LocalCallTimeoutError';
+  }
+}
+
+/**
+ * Runs `fn`, retrying across a model swap. One deadline (callTimeoutMs) covers every attempt and
+ * the pauses between them: each attempt is aborted at the deadline, and no retry starts after it.
+ */
+async function withSwapRetry<T>(deps: OllamaDeps, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const sleep = deps.sleep ?? sleepReal;
+  const now = deps.now ?? Date.now;
+  const limit = deps.local.callTimeoutMs;
+  const deadline = now() + limit;
+  for (let attempt = 0; ; attempt++) {
+    const remaining = deadline - now();
+    if (remaining <= 0) throw new LocalCallTimeoutError(limit);
+    try {
+      return await fn(AbortSignal.timeout(remaining));
+    } catch (err) {
+      if ((err as Error).name === 'TimeoutError') throw new LocalCallTimeoutError(limit);
+      if (attempt >= deps.local.swapRetries || !retryable(err)) throw err;
+      if (deadline - now() <= deps.local.swapRetryDelayMs) throw err;
+      deps.onRetry?.(attempt + 1, (err as Error).message);
+      await sleep(deps.local.swapRetryDelayMs);
+    }
+  }
+}
+
+/**
+ * Loads `model` and keeps it loaded (keep_alive -1). Called after a run that swapped the resident
+ * model out, because the machine's warm-up job only loads it at login.
+ */
+export async function keepResident(deps: Pick<OllamaDeps, 'fetch' | 'baseUrl' | 'local' | 'sleep' | 'onRetry'>, model: string): Promise<void> {
+  await withSwapRetry(deps as OllamaDeps, async (signal) => {
+    const res = await deps.fetch(new URL('/api/generate', deps.baseUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model, keep_alive: -1 }),
+      signal,
+    });
+    if (!res.ok) throw new OllamaHttpError(res.status, await res.text());
+    await res.arrayBuffer();
+  });
+}
+
+/** Names of the models Ollama has loaded right now. */
+export async function loadedModels(deps: Pick<OllamaDeps, 'fetch' | 'baseUrl'>): Promise<string[]> {
+  const res = await deps.fetch(new URL('/api/ps', deps.baseUrl), { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) throw new OllamaHttpError(res.status, await res.text());
+  const body = (await res.json()) as { models?: Array<{ name?: string }> };
+  return (body.models ?? []).map((m) => m.name ?? '').filter(Boolean);
+}
