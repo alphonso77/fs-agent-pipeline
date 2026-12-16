@@ -7,6 +7,7 @@ import { realDeps } from './checks.js';
 import { doctor } from './commands/doctor.js';
 import { install } from './commands/install.js';
 import { run } from './commands/run.js';
+import { checklist, checklistVerify, realChecklistDeps } from './commands/checklist.js';
 
 const USAGE = `Usage: fsa <command> [--profile <name>]
 
@@ -14,6 +15,9 @@ Commands:
   install         Create this machine's settings file from a template
   doctor          Check this machine is ready for its profile
   run <graph>     Run a pipeline graph (lists the graphs when none is named)
+  checklist       List the review rules a change touches, from the repo's agents/checklist.json
+                  [--repo <dir>] [--base <ref> | --diff <file or ->] [--json]
+  checklist verify  Run the checklist's own examples [--repo <dir>]
 
 Settings: ~/.config/fsa/<profile>.env (or FSA_CONFIG_DIR); the profile defaults to "studio" (or FSA_PROFILE).
 Variables set in the shell override the file.`;
@@ -24,7 +28,14 @@ export async function main(argv: string[], print: (line: string) => void = conso
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { profile: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: {
+        profile: { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
+        repo: { type: 'string' },
+        base: { type: 'string' },
+        diff: { type: 'string' },
+        json: { type: 'boolean' },
+      },
     });
   } catch (err) {
     print((err as Error).message);
@@ -38,6 +49,17 @@ export async function main(argv: string[], print: (line: string) => void = conso
   }
 
   try {
+    // The checklist reads only the repo it is pointed at: no profile or settings needed.
+    if (command === 'checklist') {
+      const repo = parsed.values.repo ?? process.cwd();
+      if (rest[0] === 'verify') return await checklistVerify(repo, print);
+      if (rest.length) {
+        print(`Unknown checklist subcommand "${rest[0]}".`);
+        return 2;
+      }
+      return await checklist({ repo, base: parsed.values.base, diffFile: parsed.values.diff, json: parsed.values.json }, realChecklistDeps, print);
+    }
+
     const loc = configLocation(process.env, parsed.values.profile);
     const profile = getProfile(loc.profile);
     switch (command) {

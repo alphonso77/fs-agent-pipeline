@@ -26,6 +26,26 @@ node bin/fsa.js run         # lists the pipeline graphs
 
 Settings live in `~/.config/fsa/<profile>.env` (or `FSA_CONFIG_DIR`), never in the repo; a variable set in the shell overrides the file. `--profile <name>` or `FSA_PROFILE` picks the profile, `studio` by default.
 
+## Review checklist
+
+Each product repo keeps `agents/checklist.json`: rules that map a change to the review rules it touches (a known pitfall, a design decision, a docs step). A rule fires when a changed path matches one of its globs, or an added line matches its pattern, optionally only for added or deleted files. The rules reviewer then reads only what applies.
+
+```sh
+node bin/fsa.js checklist --repo ../product            # diff against the checklist's base branch
+node bin/fsa.js checklist --repo ../product --diff pr.diff --json
+node bin/fsa.js checklist verify --repo ../product     # run the checklist's own examples
+```
+
+```json
+{
+  "base": "origin/main",
+  "rules": [
+    { "id": "migrations", "title": "Migrations are expand-only", "ref": "docs/rules.md #1", "when": [{ "paths": ["db/migrations/**"] }] }
+  ],
+  "examples": [{ "name": "a migration", "changes": ["db/migrations/x.js"], "expect": ["migrations"] }]
+}
+```
+
 ## Models per role
 
 Each role (planner, architect, the three reviewers, judge, QA, summarizer) names a provider and model in config; the coder role names a runner (headless Claude Code or an API agent loop). Built-in defaults live in `src/models/config.ts`; `~/.config/fsa/models.json` overrides any part of them, a role at a time:
