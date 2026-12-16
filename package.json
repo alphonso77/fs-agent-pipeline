@@ -1,0 +1,24 @@
+{
+  "name": "fs-agent-pipeline",
+  "version": "0.1.0",
+  "description": "Role-specialized multi-agent SDLC pipeline built on LangGraph",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "fsa": "./bin/fsa.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
+    "fsa": "tsx src/cli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  }
+}

@@ -17,6 +17,19 @@ A role-specialized, multi-agent pipeline for the software development lifecycle,
 
 `fsa install`, `fsa doctor` and `fsa run` set up, check and run the pipeline on each machine, with a profile per machine.
 
+```sh
+npm ci && npm run build
+node bin/fsa.js install     # writes ~/.config/fsa/studio.env (mode 600) from a template
+node bin/fsa.js doctor      # checks Node, the local Ollama (loopback only), the API key, the audit database
+node bin/fsa.js run         # lists the pipeline graphs
+```
+
+Settings live in `~/.config/fsa/<profile>.env` (or `FSA_CONFIG_DIR`), never in the repo; a variable set in the shell overrides the file. `--profile <name>` or `FSA_PROFILE` picks the profile, `studio` by default.
+
+## Development
+
+Node 22 or later. `npm run typecheck`, `npm test` (Node's test runner through tsx), `npm run build`. During development, `npm run fsa -- doctor` runs the CLI from source.
+
 ## Security
 
 Secrets come from the environment or a local env file that is never committed. Machine names, addresses and keys stay out of this repo.
