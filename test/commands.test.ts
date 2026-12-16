@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -38,6 +38,17 @@ describe('install', () => {
     await install(getProfile('studio'), loc, out.print);
     assert.equal(await readFile(loc.file, 'utf8'), 'ANTHROPIC_API_KEY=kept\n');
     assert.match(out.lines.at(-1) ?? '', /already exists/);
+  });
+});
+
+describe('install with an existing directory', () => {
+  it('leaves its mode alone and warns when others can read it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'fsa-'));
+    await chmod(dir, 0o755);
+    const out = collect();
+    await install(getProfile('studio'), configLocation({ FSA_CONFIG_DIR: dir }), out.print);
+    assert.equal((await stat(dir)).mode & 0o777, 0o755);
+    assert.ok(out.lines.some((l) => l.startsWith('Warning:')));
   });
 });
 
