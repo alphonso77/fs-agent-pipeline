@@ -55,6 +55,8 @@ export const modelsConfigSchema = z.strictObject({
     maxThinkingTokens: z.number().int().positive(),
     /** Tokens allowed for the forced answer once thinking hits its cap. */
     maxAnswerTokens: z.number().int().positive(),
+    /** The context window local calls ask for (Ollama's num_ctx); a call whose input plus output wouldn't fit is refused. */
+    contextTokens: z.number().int().positive(),
     /** Wall-clock limit per local call, loading time included. */
     callTimeoutMs: z.number().int().positive(),
     /** Local calls one run may make. */
@@ -89,6 +91,7 @@ export const DEFAULT_MODELS_CONFIG: z.input<typeof modelsConfigSchema> = {
     residentModel: 'qwen3.6:35b-a3b',
     maxThinkingTokens: 4096,
     maxAnswerTokens: 2048,
+    contextTokens: 32_768,
     callTimeoutMs: 600_000,
     maxCallsPerRun: 40,
     swapRetries: 3,
@@ -104,7 +107,12 @@ export const MODELS_FILE = 'models.json';
  */
 export function mergeModelsConfig(base: z.input<typeof modelsConfigSchema>, override: Record<string, unknown>): unknown {
   const o = override as Partial<Record<string, Record<string, unknown>>>;
+  // Unknown top-level keys are passed through, so the strict schema rejects a typo such as
+  // "budjet" instead of the override being silently ignored.
+  const known = new Set(['roles', 'coder', 'budget', 'local', 'prices']);
+  const unknown = Object.fromEntries(Object.entries(override).filter(([k]) => !known.has(k)));
   return {
+    ...unknown,
     roles: { ...base.roles, ...(o.roles ?? {}) },
     coder: { ...base.coder, ...(o.coder ?? {}) },
     budget: { ...base.budget, ...(o.budget ?? {}) },

@@ -1,25 +1,30 @@
 import type { Settings } from '../config.js';
 
+/** What a graph gets when `fsa run` starts it. */
+export interface GraphContext {
+  settings: Settings;
+  /** The profile's settings directory (holds models.json). */
+  configDir: string;
+  print: (line: string) => void;
+}
+
 /** A pipeline graph `fsa run <name>` can start. Graphs register here as they are built. */
 export interface GraphEntry {
   description: string;
-  run: (args: string[], settings: Settings, print: (line: string) => void) => Promise<number>;
+  run: (args: string[], ctx: GraphContext) => Promise<number>;
 }
-
-export const GRAPHS: Record<string, GraphEntry> = {};
 
 export async function run(
   name: string | undefined,
   args: string[],
-  settings: Settings,
-  print: (line: string) => void,
-  graphs: Record<string, GraphEntry> = GRAPHS,
+  ctx: GraphContext,
+  graphs: Record<string, GraphEntry>,
 ): Promise<number> {
   const names = Object.keys(graphs);
   if (!name || !graphs[name]) {
-    if (name) print(`Unknown graph "${name}".`);
-    print(names.length ? `Graphs: ${names.join(', ')}` : 'No graphs are available yet.');
+    if (name) ctx.print(`Unknown graph "${name}".`);
+    ctx.print(names.length ? `Graphs:\n${names.map((n) => `  ${n}  ${graphs[n]!.description}`).join('\n')}` : 'No graphs are available yet.');
     return name ? 1 : 0;
   }
-  return graphs[name].run(args, settings, print);
+  return graphs[name]!.run(args, ctx);
 }

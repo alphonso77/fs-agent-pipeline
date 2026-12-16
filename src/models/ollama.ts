@@ -22,6 +22,14 @@ interface OllamaChatResponse {
   eval_count?: number;
 }
 
+/** The input would not fit the local model's context window; Ollama would cut it silently. */
+export class ContextTooLargeError extends Error {
+  constructor(need: number, window: number) {
+    super(`Input of about ${need} tokens (with room for the answer) doesn't fit the local context window of ${window}`);
+    this.name = 'ContextTooLargeError';
+  }
+}
+
 export class OllamaHttpError extends Error {
   constructor(
     readonly status: number,
@@ -67,14 +75,14 @@ export class OllamaChatModel implements ChatModel {
     const messages = [...(req.system ? [{ role: 'system' as const, content: req.system }] : []), ...req.messages];
 
     if (!this.cfg.think) {
-      const r = await this.call(messages, false, req.maxTokens, inputEstimate);
+      const r = await this.call(messages, false, req.maxTokens, inputEstimate, req.jsonSchema);
       return this.result(r.message?.content ?? '', r, r.done_reason === 'length' ? 'max_tokens' : 'complete');
     }
 
     // Thinking and the answer share num_predict, so the first call allows the thinking cap
     // plus room for an answer.
     const firstLimit = Math.min(req.maxTokens, local.maxThinkingTokens + local.maxAnswerTokens);
-    const first = await this.call(messages, true, firstLimit, inputEstimate);
+    const first = await this.call(messages, true, firstLimit, inputEstimate, req.jsonSchema);
     const answer = first.message?.content ?? '';
     if (answer.trim() || first.done_reason !== 'length') {
       return this.result(answer, first, first.done_reason === 'length' ? 'max_tokens' : 'complete');
@@ -96,6 +104,7 @@ export class OllamaChatModel implements ChatModel {
       false,
       answerLimit,
       inputEstimate + estimateTokens(thinking),
+      req.jsonSchema,
     );
     return this.result(second.message?.content ?? '', second, 'forced_answer', first);
   }
@@ -114,8 +123,16 @@ export class OllamaChatModel implements ChatModel {
    * One chat call: it holds its largest possible use against the run's token cap, counts as one
    * local call, is retried across a model swap, and then records its real use.
    */
-  private async call(messages: Array<{ role: string; content: string }>, think: boolean, numPredict: number, inputEstimate: number): Promise<OllamaChatResponse> {
-    const { run } = this.deps;
+  private async call(
+    messages: Array<{ role: string; content: string }>,
+    think: boolean,
+    numPredict: number,
+    inputEstimate: number,
+    format?: Record<string, unknown>,
+  ): Promise<OllamaChatResponse> {
+    const { run, local } = this.deps;
+    // Ollama drops whatever doesn't fit num_ctx without saying so; refuse instead.
+    if (inputEstimate + numPredict > local.contextTokens) throw new ContextTooLargeError(inputEstimate + numPredict, local.contextTokens);
     const hold = run.reserve(inputEstimate, numPredict);
     try {
       run.startLocalCall();
@@ -123,7 +140,8 @@ export class OllamaChatModel implements ChatModel {
       run.settle(hold, ZERO_USAGE);
       throw err;
     }
-    const body = JSON.stringify({ model: this.model, messages, stream: false, think, options: { num_predict: numPredict } });
+    // `format` constrains the answer to a JSON Schema (Ollama's structured outputs).
+    const body = JSON.stringify({ model: this.model, messages, stream: false, think, options: { num_predict: numPredict, num_ctx: local.contextTokens }, ...(format ? { format } : {}) });
     let r: OllamaChatResponse;
     try {
       r = await withSwapRetry(this.deps, async (signal) => {

@@ -109,6 +109,8 @@ export class MonthlyBudget {
    * as `reserve`, so no check ever sees the reservation gone before the cost is written.
    */
   settle(r: Reservation, actualUsd: number): Promise<number> {
+    // If the write fails, the reservation is kept: the budget stays held rather than freed for a
+    // cost that was never recorded (it fails closed).
     const next = this.lock.then(async () => {
       const total = await this.store.add(monthKey(this.now()), actualUsd);
       this.reserved = Math.max(0, this.reserved - r.usd);
