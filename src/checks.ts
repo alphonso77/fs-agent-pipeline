@@ -2,6 +2,7 @@ import { connect } from 'node:net';
 
 import type { Settings } from './config.js';
 import type { Profile } from './profiles.js';
+import { describeConfigError, loadModelsConfig } from './models/config.js';
 
 export type CheckStatus = 'pass' | 'warn' | 'fail';
 
@@ -102,6 +103,21 @@ export async function checkAuditDb(settings: Settings, required: boolean, deps: 
   return ok
     ? { name, status: 'pass', detail: `reachable at ${url.hostname}:${port}` }
     : { name, status: 'fail', detail: `nothing listening at ${url.hostname}:${port}` };
+}
+
+/** The per-role model config (built-in defaults plus `models.json` in the settings directory) is valid. */
+export async function checkModelsConfig(configDir: string): Promise<CheckResult> {
+  const name = 'Model config';
+  try {
+    const { config, overrideFound } = await loadModelsConfig(configDir);
+    const roles = Object.entries(config.roles)
+      .map(([role, r]) => `${role}=${r?.model}`)
+      .join(', ');
+    const source = overrideFound ? 'defaults + models.json' : 'defaults';
+    return { name, status: 'pass', detail: `${source}; $${config.budget.monthlyUsd}/month cap; ${roles}` };
+  } catch (err) {
+    return { name, status: 'fail', detail: describeConfigError(err) };
+  }
 }
 
 export async function runChecks(profile: Profile, settings: Settings, deps: CheckDeps): Promise<CheckResult[]> {

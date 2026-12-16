@@ -1,6 +1,6 @@
 import type { ConfigLocation, Settings } from '../config.js';
 import type { Profile } from '../profiles.js';
-import { type CheckDeps, type CheckResult, runChecks } from '../checks.js';
+import { type CheckDeps, type CheckResult, checkModelsConfig, runChecks } from '../checks.js';
 
 const MARK: Record<CheckResult['status'], string> = { pass: 'ok  ', warn: 'warn', fail: 'FAIL' };
 
@@ -15,7 +15,7 @@ export async function doctor(
 ): Promise<number> {
   print(`fsa doctor: profile "${profile.name}" (${profile.description})`);
   print(fileFound ? `settings: ${loc.file}` : `settings: ${loc.file} not found; using the environment only (run \`fsa install\`)`);
-  const results = await runChecks(profile, settings, deps);
+  const results = [...(await runChecks(profile, settings, deps)), await checkModelsConfig(loc.dir)];
   for (const r of results) print(`  ${MARK[r.status]}  ${r.name}: ${r.detail}`);
   const failed = results.filter((r) => r.status === 'fail').length;
   print(failed ? `${failed} check(s) failed.` : 'All required checks passed.');
