@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import Anthropic from '@anthropic-ai/sdk';
 
 import { type AnthropicClientLike, billedUsage } from '../src/models/anthropic.js';
-import { BudgetExceededError, MonthlyBudget, RunBudget, fileSpendStore, memorySpendStore } from '../src/models/budget.js';
+import { BudgetExceededError, MonthlyBudget, RunBudget, estimateTokens, fileSpendStore, memorySpendStore } from '../src/models/budget.js';
 import { DEFAULT_MODELS_CONFIG, type ModelsConfig, describeConfigError, loadModelsConfig, mergeModelsConfig, parseModelsConfig } from '../src/models/config.js';
 import { LocalCallTimeoutError } from '../src/models/ollama.js';
 import { DEFAULT_PRICES } from '../src/models/pricing.js';
@@ -82,10 +82,10 @@ describe('review fixes: budgets under pressure', () => {
   const ask = { messages: [{ role: 'user' as const, content: 'x' }], maxTokens: 16000 };
 
   it('lets only one of two parallel calls through when only one fits under the cap', async () => {
-    // Each call's worst case is about $0.32 (16K output tokens at the dearest $20/M), so at $99.50
-    // spent one fits and two don't.
+    // Each call's worst case is about $0.64 (two attempts of 16K output tokens at the dearest
+    // $20/M, since a fallback can bill both), so at $99.30 spent one fits and two don't.
     // The fake API takes a moment, like a real call, so both calls are in flight at once.
-    const { reg } = registry(config(), { spent: 99.5, client: fakeClient({ delayMs: 20 }).client });
+    const { reg } = registry(config(), { spent: 99.3, client: fakeClient({ delayMs: 20 }).client });
     const results = await Promise.allSettled([reg.chat('judge').chat(ask), reg.chat('judge').chat(ask)]);
     assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
     const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
@@ -105,7 +105,8 @@ describe('review fixes: budgets under pressure', () => {
     } as unknown as Anthropic.Beta.Messages.BetaMessage;
     const { usage, cost } = billedUsage(message, 'claude-haiku-5-5', DEFAULT_PRICES);
     assert.equal(usage.inputTokens, 2_000_000);
-    assert.ok(Math.abs(cost - (0.1 + 4 + 20)) < 1e-9);
+    // Haiku's 1M-token prompt is over its 100K threshold, so it costs $0.50 per million; Opus costs $4 + $20.
+    assert.ok(Math.abs(cost - (0.5 + 4 + 20)) < 1e-9);
 
     const unknown = { model: 'claude-future', usage: { input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as unknown as Anthropic.Beta.Messages.BetaMessage;
     assert.equal(billedUsage(unknown, 'claude-haiku-5-5', DEFAULT_PRICES).cost, 4); // dearest input price, not Haiku's
@@ -268,6 +269,21 @@ describe('Claude provider', () => {
     assert.equal(r.finish, 'complete');
   });
 
+  it('sends no fallback to a model without server-side fallback (Haiku 5.5)', async () => {
+    const { client, requests } = fakeClient();
+    const { reg } = registry(config({ roles: { summarizer: { provider: 'anthropic', model: 'claude-haiku-5-5', effort: 'low' } } }), { client });
+    await reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
+    assert.equal(requests[0]!.fallbacks, undefined);
+    assert.equal(requests[0]!.betas, undefined);
+  });
+
+  it('charges Haiku 5.5 its long-prompt rate over 100K prompt tokens', () => {
+    const at = (input: number) =>
+      billedUsage({ model: 'claude-haiku-5-5', usage: { input_tokens: input, output_tokens: 1_000_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as unknown as Anthropic.Beta.Messages.BetaMessage, 'claude-haiku-5-5', DEFAULT_PRICES).cost;
+    assert.ok(Math.abs(at(100_000) - (0.01 + 0.5)) < 1e-9);
+    assert.ok(Math.abs(at(200_000) - (0.1 + 2.5)) < 1e-9);
+  });
+
   it('reports a refusal of the whole fallback chain', async () => {
     const { client } = fakeClient({ stop: 'refusal', text: '' });
     const { reg } = registry(config(), { client });
@@ -371,9 +387,40 @@ describe('end of a run', () => {
 describe('budgets', () => {
   it('caps a run by tokens across providers', () => {
     const run = new RunBudget(1000, 10);
-    run.record({ inputTokens: 600, outputTokens: 300, cacheReadTokens: 0, cacheWriteTokens: 0 });
-    assert.throws(() => run.ensureRoom(200, 0), BudgetExceededError);
-    run.ensureRoom(100, 0);
+    run.settle(run.reserve(0, 900), { inputTokens: 600, outputTokens: 300, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    assert.throws(() => run.reserve(0, 200), BudgetExceededError);
+    run.reserve(0, 100);
+  });
+
+  it('holds a call’s room until it settles, so parallel calls can’t share it', () => {
+    const run = new RunBudget(1000, 10);
+    const first = run.reserve(0, 600);
+    assert.throws(() => run.reserve(0, 600), BudgetExceededError);
+    run.settle(first, { inputTokens: 0, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    run.reserve(0, 600);
+  });
+
+  it('keeps a reservation until the real cost is written (no gap while writing)', async () => {
+    // A store whose writes take a moment, like a file on disk.
+    let spent = 0;
+    const slow = {
+      read: async () => spent,
+      add: async (_m: string, usd: number) => {
+        await new Promise((r) => setTimeout(r, 20));
+        return (spent += usd);
+      },
+    };
+    const monthly = new MonthlyBudget(slow, 100, () => new Date('2026-12-16T00:00:00Z'));
+    const first = await monthly.reserve(60);
+    const settling = monthly.settle(first, 60);
+    await assert.rejects(monthly.reserve(60), BudgetExceededError);
+    await settling;
+    assert.equal(spent, 60);
+  });
+
+  it('estimates non-ASCII text at a token a character', () => {
+    assert.equal(estimateTokens('abcdef'), 2);
+    assert.equal(estimateTokens('漢字かな'), 4);
   });
 
   it('keeps monthly spend in a private file, per calendar month', async () => {

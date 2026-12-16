@@ -2,8 +2,8 @@ import Anthropic from '@anthropic-ai/sdk';
 
 import type { AnthropicRoleConfig } from './config.js';
 import { type MonthlyBudget, type RunBudget, estimateTokens } from './budget.js';
-import { type ModelPrice, costUsd } from './pricing.js';
-import type { ChatModel, ChatRequest, ChatResult, TokenUsage } from './types.js';
+import { type ModelPrice, costUsd, dearestPrice, effectivePrice } from './pricing.js';
+import { type ChatModel, type ChatRequest, type ChatResult, type TokenUsage, ZERO_USAGE } from './types.js';
 
 /** The slice of the SDK client this provider uses, so tests can pass a fake. */
 export interface AnthropicClientLike {
@@ -24,9 +24,11 @@ export interface AnthropicDeps {
 /**
  * Server-side fallback: if a model declines on policy grounds, the API re-runs the request on a
  * model chosen by the refusal's category, in the same call. A refusal of the whole chain still
- * comes back as `finish: 'refusal'`.
+ * comes back as `finish: 'refusal'`. Only these models take the parameter; Haiku 5.5 has no
+ * server-side fallback, so a request to it is sent without one.
  */
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+export const FALLBACK_MODELS = new Set(['claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5']);
 
 export class AnthropicChatModel implements ChatModel {
   readonly provider = 'anthropic';
@@ -42,12 +44,20 @@ export class AnthropicChatModel implements ChatModel {
   async chat(req: ChatRequest): Promise<ChatResult> {
     if (!this.deps.prices[this.model]) throw new Error(`No price for ${this.model}`);
     const inputEstimate = estimateTokens((req.system ?? '') + req.messages.map((m) => m.content).join('\n'));
-    this.deps.run.ensureRoom(req.maxTokens, inputEstimate);
-    // A fallback may answer on another model, so the worst case uses the dearest known price,
-    // and allows for the input being sent twice (the declined attempt and the fallback).
-    const dearest = dearestPrice(this.deps.prices);
-    const worstCase = (2 * inputEstimate * dearest.input + req.maxTokens * dearest.output) / 1e6;
-    const reservation = await this.deps.monthly.reserve(worstCase);
+    const withFallback = FALLBACK_MODELS.has(this.model);
+    // With a fallback, a declined attempt and the rescue can both be billed in full: allow for
+    // two attempts, each at the dearest known price, since the fallback model isn't known ahead.
+    const attempts = withFallback ? 2 : 1;
+    const hold = this.deps.run.reserve(attempts * inputEstimate, attempts * req.maxTokens);
+    const rate = withFallback ? dearestPrice(this.deps.prices) : effectivePrice(this.deps.prices[this.model]!, { inputTokens: inputEstimate, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    const worstCase = (attempts * (inputEstimate * rate.input + req.maxTokens * rate.output)) / 1e6;
+    let reservation;
+    try {
+      reservation = await this.deps.monthly.reserve(worstCase);
+    } catch (err) {
+      this.deps.run.settle(hold, ZERO_USAGE);
+      throw err;
+    }
 
     let message: Anthropic.Beta.Messages.BetaMessage;
     try {
@@ -59,21 +69,20 @@ export class AnthropicChatModel implements ChatModel {
           ...(req.system ? { system: req.system } : {}),
           messages: req.messages,
           output_config: { effort: this.cfg.effort },
-          betas: [FALLBACK_BETA],
-          fallbacks: 'default',
+          ...(withFallback ? { betas: [FALLBACK_BETA], fallbacks: 'default' as const } : {}),
         })
         .finalMessage();
     } catch (err) {
       // An error status means the API rejected the request, which isn't billed. Anything else
       // (a dropped stream) may have been billed, so the worst case is recorded.
       const rejected = err instanceof Anthropic.APIError && typeof err.status === 'number';
+      this.deps.run.settle(hold, rejected ? ZERO_USAGE : { inputTokens: attempts * inputEstimate, outputTokens: attempts * req.maxTokens, cacheReadTokens: 0, cacheWriteTokens: 0 });
       await this.deps.monthly.settle(reservation, rejected ? 0 : worstCase);
-      if (!rejected) this.deps.run.record({ inputTokens: inputEstimate, outputTokens: req.maxTokens, cacheReadTokens: 0, cacheWriteTokens: 0 });
       throw err;
     }
 
     const { usage, cost } = billedUsage(message, this.model, this.deps.prices);
-    this.deps.run.record(usage);
+    this.deps.run.settle(hold, usage);
     await this.deps.monthly.settle(reservation, cost);
 
     const text = message.content
@@ -83,12 +92,6 @@ export class AnthropicChatModel implements ChatModel {
     const finish = message.stop_reason === 'refusal' ? 'refusal' : message.stop_reason === 'max_tokens' ? 'max_tokens' : 'complete';
     return { text, provider: this.provider, model: message.model || this.model, usage, costUsd: cost, finish };
   }
-}
-
-export function dearestPrice(prices: Record<string, ModelPrice>): ModelPrice {
-  const all = Object.values(prices);
-  const max = (k: keyof ModelPrice) => Math.max(...all.map((p) => p[k]));
-  return { input: max('input'), output: max('output'), cacheRead: max('cacheRead'), cacheWrite: max('cacheWrite') };
 }
 
 /**

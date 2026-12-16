@@ -104,10 +104,18 @@ export class MonthlyBudget {
     return next;
   }
 
-  /** Records the call's real cost and releases its reservation. */
-  async settle(r: Reservation, actualUsd: number): Promise<number> {
-    this.reserved = Math.max(0, this.reserved - r.usd);
-    return this.store.add(monthKey(this.now()), actualUsd);
+  /**
+   * Records the call's real cost, then releases its reservation. Both happen under the same lock
+   * as `reserve`, so no check ever sees the reservation gone before the cost is written.
+   */
+  settle(r: Reservation, actualUsd: number): Promise<number> {
+    const next = this.lock.then(async () => {
+      const total = await this.store.add(monthKey(this.now()), actualUsd);
+      this.reserved = Math.max(0, this.reserved - r.usd);
+      return total;
+    });
+    this.lock = next.catch(() => undefined);
+    return next;
   }
 
   async spent(): Promise<number> {
@@ -115,9 +123,18 @@ export class MonthlyBudget {
   }
 }
 
-/** Per-run limits: total tokens across providers, and the number of local model calls. */
+/** A call's hold on the run's token cap. */
+export interface RunHold {
+  readonly tokens: number;
+}
+
+/**
+ * Per-run limits: total tokens across providers, and the number of local model calls. A call holds
+ * its largest possible use until it reports its real use, so parallel calls can't share the room.
+ */
 export class RunBudget {
   private tokens = 0;
+  private held = 0;
   private localCalls = 0;
 
   constructor(
@@ -125,11 +142,20 @@ export class RunBudget {
     readonly maxLocalCalls: number,
   ) {}
 
-  /** Refuses a call whose largest possible output would take the run past its token cap. */
-  ensureRoom(maxOutputTokens: number, estimatedInputTokens: number): void {
-    if (this.tokens + estimatedInputTokens + maxOutputTokens > this.maxTokens) {
-      throw new BudgetExceededError(`Run token cap: ${this.tokens} of ${this.maxTokens} used; this call could need ${estimatedInputTokens + maxOutputTokens}`);
+  /** Holds room for a call, or refuses it if used + held + its largest possible use passes the cap. */
+  reserve(estimatedInputTokens: number, maxOutputTokens: number): RunHold {
+    const need = estimatedInputTokens + maxOutputTokens;
+    if (this.tokens + this.held + need > this.maxTokens) {
+      throw new BudgetExceededError(`Run token cap: ${this.tokens} used and ${this.held} held of ${this.maxTokens}; this call could need ${need}`);
     }
+    this.held += need;
+    return { tokens: need };
+  }
+
+  /** Records a call's real use and releases its hold. */
+  settle(hold: RunHold, usage: TokenUsage): void {
+    this.tokens += totalTokens(usage);
+    this.held = Math.max(0, this.held - hold.tokens);
   }
 
   startLocalCall(): void {
@@ -139,16 +165,21 @@ export class RunBudget {
     this.localCalls += 1;
   }
 
-  record(usage: TokenUsage): void {
-    this.tokens += totalTokens(usage);
-  }
-
-  get used(): { tokens: number; localCalls: number } {
-    return { tokens: this.tokens, localCalls: this.localCalls };
+  get used(): { tokens: number; held: number; localCalls: number } {
+    return { tokens: this.tokens, held: this.held, localCalls: this.localCalls };
   }
 }
 
-/** A deliberately high estimate of a prompt's tokens (about 3 characters per token), for budget checks. */
+/**
+ * A deliberately high estimate of a prompt's tokens, for budget checks: about 3 ASCII characters
+ * per token, and a whole token for every other character (CJK text runs close to one per character).
+ */
 export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 3);
+  let ascii = 0;
+  let other = 0;
+  for (const ch of text) {
+    if (ch.charCodeAt(0) < 128) ascii += 1;
+    else other += 1;
+  }
+  return Math.ceil(ascii / 3) + other;
 }

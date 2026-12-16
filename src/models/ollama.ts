@@ -1,6 +1,6 @@
 import type { ModelsConfig, OllamaRoleConfig } from './config.js';
 import { type RunBudget, estimateTokens } from './budget.js';
-import type { ChatMessage, ChatModel, ChatRequest, ChatResult, TokenUsage } from './types.js';
+import { type ChatMessage, type ChatModel, type ChatRequest, type ChatResult, type TokenUsage, ZERO_USAGE } from './types.js';
 
 export interface OllamaDeps {
   fetch: typeof fetch;
@@ -67,26 +67,23 @@ export class OllamaChatModel implements ChatModel {
     const messages = [...(req.system ? [{ role: 'system' as const, content: req.system }] : []), ...req.messages];
 
     if (!this.cfg.think) {
-      run.ensureRoom(req.maxTokens, inputEstimate);
-      const r = await this.call(messages, false, req.maxTokens);
+      const r = await this.call(messages, false, req.maxTokens, inputEstimate);
       return this.result(r.message?.content ?? '', r, r.done_reason === 'length' ? 'max_tokens' : 'complete');
     }
 
     // Thinking and the answer share num_predict, so the first call allows the thinking cap
     // plus room for an answer.
     const firstLimit = Math.min(req.maxTokens, local.maxThinkingTokens + local.maxAnswerTokens);
-    run.ensureRoom(firstLimit, inputEstimate);
-    const first = await this.call(messages, true, firstLimit);
+    const first = await this.call(messages, true, firstLimit, inputEstimate);
     const answer = first.message?.content ?? '';
     if (answer.trim() || first.done_reason !== 'length') {
       return this.result(answer, first, first.done_reason === 'length' ? 'max_tokens' : 'complete');
     }
 
     // The cap was hit while still thinking: ask for the answer, handing back the reasoning so far.
-    // That call re-sends the input plus the reasoning, so it is checked against the run cap too.
+    // That call re-sends the input plus the reasoning, and is held against the run cap like any other.
     const thinking = first.message?.thinking ?? '';
     const answerLimit = Math.min(local.maxAnswerTokens, req.maxTokens);
-    run.ensureRoom(answerLimit, inputEstimate + estimateTokens(thinking));
     const forced: ChatMessage[] = [
       ...req.messages,
       {
@@ -94,7 +91,12 @@ export class OllamaChatModel implements ChatModel {
         content: `You ran out of time to think. Your reasoning so far:\n\n${thinking}\n\nGive your final answer now, in the format asked for, based on that reasoning.`,
       },
     ];
-    const second = await this.call([...(req.system ? [{ role: 'system' as const, content: req.system }] : []), ...forced], false, answerLimit);
+    const second = await this.call(
+      [...(req.system ? [{ role: 'system' as const, content: req.system }] : []), ...forced],
+      false,
+      answerLimit,
+      inputEstimate + estimateTokens(thinking),
+    );
     return this.result(second.message?.content ?? '', second, 'forced_answer', first);
   }
 
@@ -108,22 +110,38 @@ export class OllamaChatModel implements ChatModel {
     return { text, provider: this.provider, model: r.model || this.model, usage, costUsd: 0, finish };
   }
 
-  /** One chat call, counted against the run, retried across a model swap, and recorded. */
-  private async call(messages: Array<{ role: string; content: string }>, think: boolean, numPredict: number): Promise<OllamaChatResponse> {
-    const { local, run } = this.deps;
-    run.startLocalCall();
+  /**
+   * One chat call: it holds its largest possible use against the run's token cap, counts as one
+   * local call, is retried across a model swap, and then records its real use.
+   */
+  private async call(messages: Array<{ role: string; content: string }>, think: boolean, numPredict: number, inputEstimate: number): Promise<OllamaChatResponse> {
+    const { run } = this.deps;
+    const hold = run.reserve(inputEstimate, numPredict);
+    try {
+      run.startLocalCall();
+    } catch (err) {
+      run.settle(hold, ZERO_USAGE);
+      throw err;
+    }
     const body = JSON.stringify({ model: this.model, messages, stream: false, think, options: { num_predict: numPredict } });
-    const r = await withSwapRetry(this.deps, async (signal) => {
-      const res = await this.deps.fetch(new URL('/api/chat', this.deps.baseUrl), {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body,
-        signal,
+    let r: OllamaChatResponse;
+    try {
+      r = await withSwapRetry(this.deps, async (signal) => {
+        const res = await this.deps.fetch(new URL('/api/chat', this.deps.baseUrl), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body,
+          signal,
+        });
+        if (!res.ok) throw new OllamaHttpError(res.status, await res.text());
+        return (await res.json()) as OllamaChatResponse;
       });
-      if (!res.ok) throw new OllamaHttpError(res.status, await res.text());
-      return (await res.json()) as OllamaChatResponse;
-    });
-    run.record({ inputTokens: r.prompt_eval_count ?? 0, outputTokens: r.eval_count ?? 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    } catch (err) {
+      // Local calls cost nothing; a failed one releases its hold without counting tokens.
+      run.settle(hold, ZERO_USAGE);
+      throw err;
+    }
+    run.settle(hold, { inputTokens: r.prompt_eval_count ?? 0, outputTokens: r.eval_count ?? 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
     return r;
   }
 }
