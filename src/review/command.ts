@@ -33,7 +33,7 @@ async function readStdin(): Promise<string> {
 const VERDICT_TEXT: Record<ReviewResult['verdict'], string> = {
   approve: 'approve',
   changes_requested: 'changes requested',
-  no_verdict: 'no verdict (the judge failed; findings are kept unjudged)',
+  no_verdict: 'no verdict (the review was incomplete; any findings are kept unjudged)',
 };
 
 export function reviewMarkdown(label: string, r: ReviewResult): string {

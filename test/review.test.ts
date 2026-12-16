@@ -150,17 +150,41 @@ describe('the review graph', () => {
     assert.ok(!requests.some((x) => x.role === 'judge'));
   });
 
-  it('keeps going when one reviewer fails or answers badly, and says so', async () => {
+  it('keeps going when another reviewer fails or answers badly, and says so', async () => {
     const { registry } = fakeRegistry(withR3, (role) => {
-      if (role === 'reviewer_correctness') return new Error('API unavailable\nstack');
       if (role === 'reviewer_rules') return 'not json';
+      if (role === 'reviewer_independent') return new Error('model swap timed out');
       if (role === 'judge') return JSON.stringify({ judgements: [{ index: 0, confirmed: true, severity: 'nit', duplicateOf: -1, reason: 'ok' }] });
       return JSON.stringify({ findings: [finding({ severity: 'nit' })] });
     });
     const r = await runReview({ registry, readFile: async () => null }, { diff: DIFF, checklist: [MATCH] });
-    assert.ok(r.notes.some((n) => n === 'correctness reviewer failed: API unavailable'));
     assert.ok(r.notes.some((n) => /rules reviewer failed/.test(n)));
+    assert.ok(r.notes.includes('independent reviewer failed: model swap timed out'));
     assert.equal(r.confirmed.length, 1);
+    assert.equal(r.verdict, 'approve');
+  });
+
+  it('gives no verdict, never "approve", when the correctness reviewer gives no usable answer', async () => {
+    for (const bad of [new Error('API unavailable\nstack'), 'not json']) {
+      const { registry, requests } = fakeRegistry(withR3, (role) => (role === 'reviewer_correctness' ? bad : JSON.stringify({ findings: [finding()] })));
+      const r = await runReview({ registry, readFile: async () => null }, { diff: DIFF, checklist: [MATCH] });
+      assert.equal(r.verdict, 'no_verdict');
+      assert.ok(r.notes.includes('no verdict: the correctness reviewer gave no usable answer'));
+      assert.equal(r.dropped.length, 2, 'the other reviewers\' findings are kept, unjudged');
+      assert.ok(!requests.some((x) => x.role === 'judge'), 'no judge call for an incomplete review');
+    }
+  });
+
+  it('gives no verdict when every reviewer fails, even with nothing found', async () => {
+    const { registry } = fakeRegistry(withR3, () => new Error('down'));
+    const r = await runReview({ registry, readFile: async () => null }, { diff: DIFF, checklist: [MATCH] });
+    assert.equal(r.verdict, 'no_verdict');
+    assert.equal(r.confirmed.length + r.dropped.length, 0);
+  });
+
+  it('does not count skipped reviewers as failures', async () => {
+    const { registry } = fakeRegistry(cfg(), () => JSON.stringify({ findings: [] }));
+    const r = await runReview({ registry, readFile: async () => null }, { diff: DIFF, checklist: [] });
     assert.equal(r.verdict, 'approve');
   });
 

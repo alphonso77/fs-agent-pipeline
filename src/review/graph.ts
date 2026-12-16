@@ -68,6 +68,10 @@ const State = Annotation.Root({
   input: Annotation<ReviewInput>(),
   findings: Annotation<Array<Finding & { reviewer: ReviewerId }>>({ reducer: (a, b) => a.concat(b), default: () => [] }),
   notes: Annotation<string[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
+  /** Reviewers that ran but gave no usable answer (an error, a refusal, bad JSON). Skips aren't failures. */
+  failed: Annotation<ReviewerId[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
+  /** Reviewers that answered. */
+  answered: Annotation<ReviewerId[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
   calls: Annotation<CallRecord[]>({ reducer: (a, b) => a.concat(b), default: () => [] }),
   result: Annotation<ReviewVerdict | undefined>(),
 });
@@ -94,16 +98,30 @@ export function buildReviewGraph(deps: ReviewDeps) {
         jsonSchema: REVIEW_JSON_SCHEMA,
       });
       const call: CallRecord = { step: id, provider: r.provider, model: r.model, costUsd: r.costUsd, inputTokens: r.usage.inputTokens, outputTokens: r.usage.outputTokens, finish: r.finish };
-      if (r.finish === 'refusal') return { notes: [`${id} reviewer: the model declined`], calls: [call] };
+      if (r.finish === 'refusal') return { notes: [`${id} reviewer: the model declined`], calls: [call], failed: [id] };
       const parsed = parseJsonAnswer(r.text, reviewResponseSchema);
-      return { findings: parsed.findings.map((f) => ({ ...f, reviewer: id })), calls: [call] };
+      return { findings: parsed.findings.map((f) => ({ ...f, reviewer: id })), calls: [call], answered: [id] };
     } catch (err) {
       // One reviewer failing doesn't stop the others; the note says what happened.
-      return { notes: [`${id} reviewer failed: ${(err as Error).message.split('\n')[0]}`] };
+      return { notes: [`${id} reviewer failed: ${(err as Error).message.split('\n')[0]}`], failed: [id] };
     }
   };
 
   const judge = async (s: ReviewState): Promise<Partial<ReviewState>> => {
+    // A review that didn't happen must not read as "found nothing": without the correctness
+    // reviewer's answer, or with no reviewer answering at all, there is no verdict.
+    const incomplete = s.failed.includes('correctness') ? 'the correctness reviewer gave no usable answer' : s.answered.length === 0 ? 'no reviewer gave a usable answer' : undefined;
+    if (incomplete) {
+      return {
+        result: {
+          verdict: 'no_verdict',
+          confirmed: [],
+          dropped: s.findings.map((f) => ({ ...f, judgeReason: `unjudged: ${incomplete}` })),
+          agreement: { multiReviewer: 0, confirmed: 0 },
+        },
+        notes: [`no verdict: ${incomplete}`],
+      };
+    }
     if (s.findings.length === 0) {
       return { result: { verdict: verdictFor([]), confirmed: [], dropped: [], agreement: { multiReviewer: 0, confirmed: 0 } } };
     }

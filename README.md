@@ -38,6 +38,8 @@ node bin/fsa.js run review --repo ../product --label pr-123 [--base origin/main 
 - **Reviewers see the change and the story it implements,** never the author's description.
 - **A judge** (a cloud model) checks every finding against the diff and the full text of the files it names, drops what it can't confirm, sets the final severity and merges duplicates.
 - **The verdict is a rule in code:** a confirmed must-fix or should-fix means changes requested; only nits, or nothing, approves.
+- **No verdict** when the review is incomplete: the correctness reviewer gave no usable answer, no reviewer did, or the judge failed. A failure never reads as "found nothing".
+- **Large diffs run cloud-only:** local reviewers have a 32K-token context window (`local.contextTokens`), so a diff over roughly 75K characters is refused by them, with a note, and only the cloud reviewer and judge see it.
 - The result (verdict, findings, dropped findings, notes, every model call with its cost) goes to `~/.local/state/fsa/reviews/<label>-<time>.md` and `.json`.
 
 ## Review checklist

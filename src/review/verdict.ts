@@ -11,7 +11,10 @@ export interface JudgedFinding extends Finding {
 }
 
 export interface ReviewVerdict {
-  /** 'no_verdict' when the judge failed: the findings are kept, unjudged, in `dropped`. */
+  /**
+   * 'no_verdict' when the review is incomplete (the correctness reviewer, or every reviewer, gave
+   * no usable answer) or the judge failed: the findings are kept, unjudged, in `dropped`.
+   */
   verdict: 'approve' | 'changes_requested' | 'no_verdict';
   confirmed: JudgedFinding[];
   /** Findings the judge could not confirm, kept for the quality measures. */
