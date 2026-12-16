@@ -26,6 +26,22 @@ node bin/fsa.js run         # lists the pipeline graphs
 
 Settings live in `~/.config/fsa/<profile>.env` (or `FSA_CONFIG_DIR`), never in the repo; a variable set in the shell overrides the file. `--profile <name>` or `FSA_PROFILE` picks the profile, `studio` by default.
 
+## Review graph (shadow mode)
+
+`fsa run review` reviews a change the way the pipeline will, and writes the result to a file instead of posting it:
+
+```sh
+node bin/fsa.js run review --repo ../product --label pr-123 [--base origin/main | --diff pr.diff] [--story story.md]
+```
+
+- **Three reviewers, different lenses:** correctness (a cloud model), the repo's own rules (a local model, given only the checklist rules that match the change), and an independent second correctness pass (a local model, once one is chosen). The local reviewers run one after the other, so the machine swaps models at most once.
+- **Reviewers see the change and the story it implements,** never the author's description.
+- **A judge** (a cloud model) checks every finding against the diff and the full text of the files it names, drops what it can't confirm, sets the final severity and merges duplicates.
+- **The verdict is a rule in code:** a confirmed must-fix or should-fix means changes requested; only nits, or nothing, approves.
+- **No verdict** when the review is incomplete: the correctness reviewer gave no usable answer, no reviewer did, or the judge failed. A failure never reads as "found nothing".
+- **Large diffs run cloud-only:** local reviewers have a 32K-token context window (`local.contextTokens`), so a diff over roughly 75K characters is refused by them, with a note, and only the cloud reviewer and judge see it.
+- The result (verdict, findings, dropped findings, notes, every model call with its cost) goes to `~/.local/state/fsa/reviews/<label>-<time>.md` and `.json`.
+
 ## Review checklist
 
 Each product repo keeps `agents/checklist.json`: rules that map a change to the review rules it touches (a known pitfall, a design decision, a docs step). A rule fires when a changed path matches one of its globs, or an added line matches its pattern, optionally only for added or deleted files. The rules reviewer then reads only what applies.

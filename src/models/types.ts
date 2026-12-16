@@ -12,6 +12,11 @@ export interface ChatRequest {
   messages: ChatMessage[];
   /** Upper bound on output tokens (thinking included). */
   maxTokens: number;
+  /**
+   * A JSON Schema the answer must follow. Claude gets it as a structured output format, Ollama
+   * as its `format`; the answer text is then a JSON document (still validate it).
+   */
+  jsonSchema?: Record<string, unknown>;
 }
 
 export interface TokenUsage {

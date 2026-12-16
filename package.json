@@ -23,6 +23,8 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.22.0",
+    "@langchain/core": "^1.5.5",
+    "@langchain/langgraph": "^1.8.1",
     "zod": "^4.6.7"
   }
 }

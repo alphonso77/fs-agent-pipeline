@@ -75,11 +75,15 @@ describe('doctor', () => {
 describe('run', () => {
   it('lists graphs, refuses an unknown one, and runs a known one', async () => {
     const out = collect();
-    assert.equal(await run(undefined, [], {}, out.print, {}), 0);
+    const ctx = { settings: {}, configDir: '/none', print: out.print };
+    assert.equal(await run(undefined, [], ctx, {}), 0);
     assert.match(out.lines.join('\n'), /No graphs/);
-    assert.equal(await run('nope', [], {}, out.print, {}), 1);
+    assert.equal(await run('nope', [], ctx, {}), 1);
     const graphs: Record<string, GraphEntry> = { hello: { description: 'test', run: async (args) => (args[0] === 'ok' ? 0 : 3) } };
-    assert.equal(await run('hello', ['ok'], {}, out.print, graphs), 0);
+    assert.equal(await run('hello', ['ok'], ctx, graphs), 0);
+    out.lines.length = 0;
+    await run(undefined, [], ctx, graphs);
+    assert.match(out.lines.join('\n'), /hello {2}test/);
   });
 });
 
@@ -96,5 +100,24 @@ describe('main', () => {
     assert.equal(await main(['bogus'], out.print), 2);
     assert.equal(await main(['doctor', '--profile', 'nosuch'], out.print), 1);
     assert.match(out.lines.at(-1) ?? '', /Unknown profile/);
+  });
+});
+
+describe('fsa run passes the graph its own options', () => {
+  it('does not reject options it does not know when they follow run <graph>', async () => {
+    const out = collect();
+    // An unknown graph, so nothing runs; the point is that --label and --story aren't refused.
+    const code = await main(['run', 'no-such-graph', '--label', 'x', '--story', 'y'], out.print);
+    assert.equal(code, 1);
+    assert.match(out.lines.join('\n'), /Unknown graph "no-such-graph"/);
+  });
+});
+
+describe('--profile after the graph name', () => {
+  it('is still fsa\'s own option, not the graph\'s', async () => {
+    const out = collect();
+    const code = await main(['run', 'no-such-graph', '--profile', 'nosuch'], out.print);
+    assert.equal(code, 1);
+    assert.match(out.lines.join('\n'), /Unknown profile "nosuch"/);
   });
 });

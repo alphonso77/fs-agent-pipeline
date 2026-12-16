@@ -8,6 +8,10 @@ import { doctor } from './commands/doctor.js';
 import { install } from './commands/install.js';
 import { run } from './commands/run.js';
 import { checklist, checklistVerify, realChecklistDeps } from './commands/checklist.js';
+import { REVIEW_GRAPH } from './review/command.js';
+
+/** The graphs `fsa run` can start. */
+const GRAPHS = { review: REVIEW_GRAPH };
 
 const USAGE = `Usage: fsa <command> [--profile <name>]
 
@@ -15,6 +19,7 @@ Commands:
   install         Create this machine's settings file from a template
   doctor          Check this machine is ready for its profile
   run <graph>     Run a pipeline graph (lists the graphs when none is named)
+                  run review [--repo <dir>] [--base <ref> | --diff <file>] [--story <file>] [--label <name>]
   checklist       List the review rules a change touches, from the repo's agents/checklist.json
                   [--repo <dir>] [--base <ref> | --diff <file or ->] [--json]
   checklist verify  Run the checklist's own examples [--repo <dir>]
@@ -23,10 +28,23 @@ Settings: ~/.config/fsa/<profile>.env (or FSA_CONFIG_DIR); the profile defaults 
 Variables set in the shell override the file.`;
 
 export async function main(argv: string[], print: (line: string) => void = console.log): Promise<number> {
+  // Everything after `run <graph>` belongs to the graph, which parses its own options.
+  // --profile is fsa's own option wherever it appears, so it is taken out of the graph's arguments.
+  const runAt = argv.indexOf('run');
+  const after = runAt !== -1 && runAt + 1 < argv.length && !argv[runAt + 1]!.startsWith('-') ? argv.slice(runAt + 2) : [];
+  const graphArgs: string[] = [];
+  const profileArgs: string[] = [];
+  for (let i = 0; i < after.length; i++) {
+    const a = after[i]!;
+    if (a === '--profile' && i + 1 < after.length) profileArgs.push(a, after[++i]!);
+    else if (a.startsWith('--profile=')) profileArgs.push(a);
+    else graphArgs.push(a);
+  }
+  const ownArgs = after.length ? [...argv.slice(0, runAt + 2), ...profileArgs] : argv;
   let parsed;
   try {
     parsed = parseArgs({
-      args: argv,
+      args: ownArgs,
       allowPositionals: true,
       options: {
         profile: { type: 'string' },
@@ -71,7 +89,7 @@ export async function main(argv: string[], print: (line: string) => void = conso
       }
       case 'run': {
         const { settings } = await loadSettings(loc, process.env);
-        return await run(rest[0], rest.slice(1), settings, print);
+        return await run(rest[0], [...rest.slice(1), ...graphArgs], { settings, configDir: loc.dir, print }, GRAPHS);
       }
       default:
         print(`Unknown command "${command}".`);

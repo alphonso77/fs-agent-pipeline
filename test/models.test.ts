@@ -309,7 +309,7 @@ describe('Ollama provider', () => {
     assert.equal(r.text, 'looks fine');
     assert.equal(r.costUsd, 0);
     assert.equal(calls[0]!.body.think, false);
-    assert.deepEqual(calls[0]!.body.options, { num_predict: 1000 });
+    assert.deepEqual(calls[0]!.body.options, { num_predict: 1000, num_ctx: 32_768 });
   });
 
   it('forces an answer when thinking hits its cap', async () => {
@@ -322,7 +322,7 @@ describe('Ollama provider', () => {
     const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 100_000 });
     assert.equal(r.finish, 'forced_answer');
     assert.equal(r.text, 'final finding');
-    assert.deepEqual(calls[0]!.body.options, { num_predict: 4096 + 2048 });
+    assert.deepEqual(calls[0]!.body.options, { num_predict: 4096 + 2048, num_ctx: 32_768 });
     assert.equal(calls[1]!.body.think, false);
     const last = (calls[1]!.body.messages as Array<{ content: string }>).at(-1)!;
     assert.match(last.content, /step 1, step 2/);
@@ -430,5 +430,45 @@ describe('budgets', () => {
     await store.add('2026-12', 2);
     assert.equal(await store.read('2026-12'), 3.5);
     assert.equal(await store.read('2027-01'), 0);
+  });
+});
+
+describe('structured output (FS-524)', () => {
+  const schema = { type: 'object', additionalProperties: false, required: ['x'], properties: { x: { type: 'string' } } };
+
+  it('sends the schema to Claude as output_config.format, next to effort', async () => {
+    const { client, requests } = fakeClient({ text: '{"x":"y"}' });
+    const { reg } = registry(config(), { client });
+    await reg.chat('judge').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100, jsonSchema: schema });
+    assert.deepEqual(requests[0]!.output_config, { effort: 'high', format: { type: 'json_schema', schema } });
+  });
+
+  it('sends the schema to Ollama as format, and leaves it out when there is none', async () => {
+    const { fetchFn, calls } = fakeOllama([
+      () => json({ message: { content: '{"x":"y"}' }, done_reason: 'stop' }),
+      () => json({ message: { content: 'plain' }, done_reason: 'stop' }),
+    ]);
+    const { reg } = registry(config(), { fetchFn });
+    await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100, jsonSchema: schema });
+    await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
+    assert.deepEqual(calls[0]!.body.format, schema);
+    assert.equal(calls[1]!.body.format, undefined);
+  });
+});
+
+describe('a misspelled models.json key (found by the review graph on its first live run)', () => {
+  it('is rejected instead of silently ignored', () => {
+    assert.throws(() => config({ budjet: { monthlyUsd: 10 } }), /budjet|Unrecognized/);
+  });
+});
+
+describe('the local context window (FS-524 pre-review)', () => {
+  it('asks Ollama for the configured window, and refuses input that would not fit instead of letting it be cut', async () => {
+    const { fetchFn, calls } = fakeOllama([() => json({ message: { content: 'ok' }, done_reason: 'stop' })]);
+    const { reg } = registry(config({ local: { contextTokens: 1000 } }), { fetchFn });
+    await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'short' }], maxTokens: 100 });
+    assert.equal((calls[0]!.body.options as { num_ctx: number }).num_ctx, 1000);
+    await assert.rejects(reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x'.repeat(3000) }], maxTokens: 100 }), /doesn't fit the local context window/);
+    assert.equal(calls.length, 1);
   });
 });

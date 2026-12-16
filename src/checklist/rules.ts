@@ -104,6 +104,8 @@ function escape(s: string): string {
 }
 
 const MAX_REASONS = 3;
+/** The longest stretch of one added line a pattern is tested on. */
+export const MAX_LINE_CHARS = 2_000;
 
 /** The rules a change touches, in the checklist's order, each with why it fired. */
 export function matchRules(checklist: Checklist, files: ChangedFile[]): RuleMatch[] {
@@ -121,7 +123,9 @@ export function matchRules(checklist: Checklist, files: ChangedFile[]): RuleMatc
           reasons.push(`${f.path} (${f.status})`);
           continue;
         }
-        const hit = f.addedLines.find((l) => lineRe.test(l.text));
+        // Patterns come from a reviewed file but run on every added line: test at most the first
+        // MAX_LINE_CHARS of a line, so a pattern that backtracks badly can't stall on a huge one.
+        const hit = f.addedLines.find((l) => lineRe.test(l.text.length > MAX_LINE_CHARS ? l.text.slice(0, MAX_LINE_CHARS) : l.text));
         if (hit) reasons.push(`${f.path}:${hit.line} adds a line matching /${c.addedLine}/`);
       }
     }

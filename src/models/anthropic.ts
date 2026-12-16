@@ -68,7 +68,10 @@ export class AnthropicChatModel implements ChatModel {
           max_tokens: req.maxTokens,
           ...(req.system ? { system: req.system } : {}),
           messages: req.messages,
-          output_config: { effort: this.cfg.effort },
+          output_config: {
+            effort: this.cfg.effort,
+            ...(req.jsonSchema ? { format: { type: 'json_schema' as const, schema: req.jsonSchema } } : {}),
+          },
           ...(withFallback ? { betas: [FALLBACK_BETA], fallbacks: 'default' as const } : {}),
         })
         .finalMessage();
