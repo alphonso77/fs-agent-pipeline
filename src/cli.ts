@@ -9,9 +9,10 @@ import { install } from './commands/install.js';
 import { run } from './commands/run.js';
 import { checklist, checklistVerify, realChecklistDeps } from './commands/checklist.js';
 import { REVIEW_GRAPH } from './review/command.js';
+import { BENCHMARK_GRAPH } from './benchmark/command.js';
 
 /** The graphs `fsa run` can start. */
-const GRAPHS = { review: REVIEW_GRAPH };
+const GRAPHS = { review: REVIEW_GRAPH, benchmark: BENCHMARK_GRAPH };
 
 const USAGE = `Usage: fsa <command> [--profile <name>]
 

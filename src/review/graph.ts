@@ -64,6 +64,46 @@ const ROLE: Record<ReviewerId, ChatRole> = {
   independent: 'reviewer_independent',
 };
 
+
+/** What one reviewer produced: its findings, its model call, and whether it answered, failed or was skipped. */
+export interface ReviewerOutcome {
+  status: 'answered' | 'failed' | 'skipped';
+  findings: Array<Finding & { reviewer: ReviewerId }>;
+  call?: CallRecord;
+  note?: string;
+  /** Wall-clock time of the model call, in milliseconds. */
+  ms: number;
+}
+
+/**
+ * Runs one reviewer on a change. Used by the graph, and alone by the benchmark (FS-525). Never
+ * throws: a failure comes back as status 'failed' with a note.
+ */
+export async function runReviewer(registry: ModelRegistry, id: ReviewerId, input: ReviewInput): Promise<ReviewerOutcome> {
+  const role = ROLE[id];
+  if (!registry.config.roles[role]) return { status: 'skipped', findings: [], note: `${id} reviewer: no model configured, skipped`, ms: 0 };
+  if (id === 'rules' && input.checklist.length === 0) return { status: 'skipped', findings: [], note: 'rules reviewer: no checklist rule applies, skipped', ms: 0 };
+  const system = id === 'rules' ? rulesSystem(input.checklist) : id === 'independent' ? INDEPENDENT_SYSTEM : CORRECTNESS_SYSTEM;
+  const started = Date.now();
+  try {
+    const model = registry.chat(role);
+    const r = await model.chat({
+      system,
+      messages: [{ role: 'user', content: reviewUserMessage(input.diff, input.story) }],
+      maxTokens: model.provider === 'ollama' ? LOCAL_REVIEW_MAX_TOKENS : REVIEW_MAX_TOKENS,
+      jsonSchema: REVIEW_JSON_SCHEMA,
+    });
+    const call: CallRecord = { step: id, provider: r.provider, model: r.model, costUsd: r.costUsd, inputTokens: r.usage.inputTokens, outputTokens: r.usage.outputTokens, finish: r.finish };
+    const ms = Date.now() - started;
+    if (r.finish === 'refusal') return { status: 'failed', findings: [], call, note: `${id} reviewer: the model declined`, ms };
+    const parsed = parseJsonAnswer(r.text, reviewResponseSchema);
+    return { status: 'answered', findings: parsed.findings.map((f) => ({ ...f, reviewer: id })), call, ms };
+  } catch (err) {
+    // One reviewer failing doesn't stop the others; the note says what happened.
+    return { status: 'failed', findings: [], note: `${id} reviewer failed: ${(err as Error).message.split('\n')[0]}`, ms: Date.now() - started };
+  }
+}
+
 const State = Annotation.Root({
   input: Annotation<ReviewInput>(),
   findings: Annotation<Array<Finding & { reviewer: ReviewerId }>>({ reducer: (a, b) => a.concat(b), default: () => [] }),
@@ -85,26 +125,13 @@ type ReviewState = typeof State.State;
  */
 export function buildReviewGraph(deps: ReviewDeps) {
   const reviewer = (id: ReviewerId) => async (s: ReviewState): Promise<Partial<ReviewState>> => {
-    const role = ROLE[id];
-    if (!deps.registry.config.roles[role]) return { notes: [`${id} reviewer: no model configured, skipped`] };
-    if (id === 'rules' && s.input.checklist.length === 0) return { notes: ['rules reviewer: no checklist rule applies, skipped'] };
-    const system = id === 'rules' ? rulesSystem(s.input.checklist) : id === 'independent' ? INDEPENDENT_SYSTEM : CORRECTNESS_SYSTEM;
-    try {
-      const model = deps.registry.chat(role);
-      const r = await model.chat({
-        system,
-        messages: [{ role: 'user', content: reviewUserMessage(s.input.diff, s.input.story) }],
-        maxTokens: model.provider === 'ollama' ? LOCAL_REVIEW_MAX_TOKENS : REVIEW_MAX_TOKENS,
-        jsonSchema: REVIEW_JSON_SCHEMA,
-      });
-      const call: CallRecord = { step: id, provider: r.provider, model: r.model, costUsd: r.costUsd, inputTokens: r.usage.inputTokens, outputTokens: r.usage.outputTokens, finish: r.finish };
-      if (r.finish === 'refusal') return { notes: [`${id} reviewer: the model declined`], calls: [call], failed: [id] };
-      const parsed = parseJsonAnswer(r.text, reviewResponseSchema);
-      return { findings: parsed.findings.map((f) => ({ ...f, reviewer: id })), calls: [call], answered: [id] };
-    } catch (err) {
-      // One reviewer failing doesn't stop the others; the note says what happened.
-      return { notes: [`${id} reviewer failed: ${(err as Error).message.split('\n')[0]}`], failed: [id] };
-    }
+    const out = await runReviewer(deps.registry, id, s.input);
+    return {
+      notes: out.note ? [out.note] : [],
+      findings: out.findings,
+      calls: out.call ? [out.call] : [],
+      ...(out.status === 'failed' ? { failed: [id] } : out.status === 'answered' ? { answered: [id] } : {}),
+    };
   };
 
   const judge = async (s: ReviewState): Promise<Partial<ReviewState>> => {
