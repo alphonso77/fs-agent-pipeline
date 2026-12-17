@@ -70,6 +70,7 @@ export class OllamaChatModel implements ChatModel {
   }
 
   async chat(req: ChatRequest): Promise<ChatResult> {
+    if (req.tools?.length) throw new Error('Local models are not given tools');
     const { local, run } = this.deps;
     const inputEstimate = estimateTokens((req.system ?? '') + req.messages.map((m) => m.content).join('\n'));
     const messages = [...(req.system ? [{ role: 'system' as const, content: req.system }] : []), ...req.messages];

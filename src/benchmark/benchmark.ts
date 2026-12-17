@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { RuleMatch } from '../checklist/rules.js';
 import type { ModelRegistry } from '../models/registry.js';
 import { REVIEWERS, parseJsonAnswer, type Finding, type ReviewerId } from '../review/findings.js';
-import { runReviewer } from '../review/graph.js';
+import { runReviewer, type FullContext } from '../review/graph.js';
 
 /**
  * FS-525: a replay benchmark. Each case is a past change at the commit a reviewer saw, with the
@@ -20,6 +20,8 @@ export const caseSchema = z.strictObject({
   /** The known problems; empty for a clean change, where every finding counts as a false alarm. */
   expected: z.array(z.strictObject({ file: z.string().min(1), summary: z.string().min(1), severity: z.enum(['must_fix', 'should_fix']) })),
   notes: z.string().optional(),
+  /** What CI reported on the reviewed commit, for setups with full context. */
+  ci: z.string().optional(),
 });
 export type BenchCase = z.infer<typeof caseSchema>;
 export const casesFileSchema = z.strictObject({ cases: z.array(caseSchema).min(1) });
@@ -32,6 +34,8 @@ export const setupSchema = z.strictObject({
   name: z.string().regex(/^[A-Za-z0-9._:-]+$/),
   reviewer: z.enum(REVIEWERS),
   model: roleOverride,
+  /** 'diff' (default): the diff and the story. 'full': also the changed files, CI result, checklist matches and repository tools (Claude only). */
+  context: z.enum(['diff', 'full']).optional(),
 });
 export type BenchSetup = z.infer<typeof setupSchema>;
 export const setupsFileSchema = z.strictObject({ setups: z.array(setupSchema).min(1) });
@@ -77,6 +81,12 @@ export interface CaseResult {
   ms: number;
   costUsd: number;
   model?: string;
+  /** Tool calls and tokens of the reviewer's call (grading not included). */
+  toolCalls?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   matches?: Array<{ expected: number; finding: number; reason: string }>;
   findingsText?: Array<Pick<Finding, 'file' | 'line' | 'severity' | 'problem'>>;
 }
@@ -86,6 +96,8 @@ export interface BenchDeps {
   registryFor: (setup: BenchSetup) => ModelRegistry;
   diffFor: (c: BenchCase) => Promise<string>;
   checklistFor: (diff: string) => RuleMatch[];
+  /** Full context for a case: needed only by setups with context 'full'. */
+  fullFor?: (c: BenchCase, diff: string) => Promise<FullContext>;
 }
 
 const ROLE_OF: Record<ReviewerId, 'reviewer_correctness' | 'reviewer_rules' | 'reviewer_independent'> = {
@@ -99,7 +111,8 @@ export { ROLE_OF };
 export async function runCase(deps: BenchDeps, setup: BenchSetup, c: BenchCase): Promise<CaseResult> {
   const registry = deps.registryFor(setup);
   const diff = await deps.diffFor(c);
-  const out = await runReviewer(registry, setup.reviewer, { diff, story: c.title, checklist: deps.checklistFor(diff) });
+  const full = setup.context === 'full' ? await deps.fullFor!(c, diff) : undefined;
+  const out = await runReviewer(registry, setup.reviewer, { diff, story: c.title, checklist: deps.checklistFor(diff), ...(full ? { full } : {}) });
   const base: CaseResult = {
     setup: setup.name,
     caseId: c.id,
@@ -112,6 +125,10 @@ export async function runCase(deps: BenchDeps, setup: BenchSetup, c: BenchCase):
     ms: out.ms,
     costUsd: out.call?.costUsd ?? 0,
     model: out.call?.model,
+    ...(out.call?.toolCalls !== undefined ? { toolCalls: out.call.toolCalls } : {}),
+    ...(out.call
+      ? { inputTokens: out.call.inputTokens, outputTokens: out.call.outputTokens, cacheReadTokens: out.call.cacheReadTokens ?? 0, cacheWriteTokens: out.call.cacheWriteTokens ?? 0 }
+      : {}),
     findingsText: out.findings.map((f) => ({ file: f.file, line: f.line, severity: f.severity, problem: f.problem })),
   };
   if (out.status !== 'answered' || c.expected.length === 0 || out.findings.length === 0) return base;

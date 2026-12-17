@@ -10,6 +10,8 @@ import type { GraphContext, GraphEntry } from '../commands/run.js';
 import { loadModelsConfig, mergeModelsConfig, parseModelsConfig, DEFAULT_MODELS_CONFIG } from '../models/config.js';
 import { registryFromConfig, stateDir } from '../models/index.js';
 import type { ModelRegistry } from '../models/registry.js';
+import type { FullContext } from '../review/graph.js';
+import { realGit, repoTools } from '../review/repo-tools.js';
 import {
   ROLE_OF,
   casesFileSchema,
@@ -30,6 +32,32 @@ async function diffBetween(repo: string, base: string, head: string): Promise<st
   assertSafeRef(head);
   const args = ['-C', repo, 'diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--end-of-options', base, head];
   return (await exec('git', args, { maxBuffer: 64 * 1024 * 1024 })).stdout;
+}
+
+/** Total text of changed files a reviewer is handed up front; the rest it can read with its tools. */
+const MAX_FULL_FILE_CHARS = 200_000;
+
+/** Full text of the files a diff changes, at the reviewed commit: deleted and binary files left out. */
+async function changedFiles(git: (args: string[]) => Promise<string>, commit: string, diff: string): Promise<Array<{ path: string; content: string }>> {
+  const out: Array<{ path: string; content: string }> = [];
+  let total = 0;
+  for (const f of parseUnifiedDiff(diff)) {
+    if (f.status === 'deleted') continue;
+    let content: string;
+    try {
+      content = await git(['show', `${commit}:${f.path}`]);
+    } catch {
+      continue;
+    }
+    if (content.includes('\0')) continue;
+    if (total + content.length > MAX_FULL_FILE_CHARS) {
+      out.push({ path: f.path, content: '[not included: over the size allowance; read it with read_file]' });
+      continue;
+    }
+    total += content.length;
+    out.push({ path: f.path, content });
+  }
+  return out;
 }
 
 /** Results recorded so far (one JSON line each), so a stopped run picks up where it left off. */
@@ -89,6 +117,12 @@ async function runBenchmarkCommand(args: string[], ctx: GraphContext): Promise<n
     return diffs.get(c.id)!;
   };
   const checklistFor = (diff: string) => (checklist ? matchRules(checklist, parseUnifiedDiff(diff)) : []);
+  const git = realGit(repo);
+  const fullFor = async (c: BenchCase, diff: string): Promise<FullContext> => ({
+    files: await changedFiles(git, c.reviewedCommit, diff),
+    ...(c.ci ? { ci: c.ci } : {}),
+    tools: repoTools(git, c.reviewedCommit),
+  });
 
   const dir = join(stateDir(ctx.settings), 'benchmarks');
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -102,7 +136,7 @@ async function runBenchmarkCommand(args: string[], ctx: GraphContext): Promise<n
     for (const setup of setups) {
       for (const c of cases) {
         if (seen.has(key(setup.name, c.id))) continue;
-        const r = await runCase({ registryFor, diffFor, checklistFor }, setup, c);
+        const r = await runCase({ registryFor, diffFor, checklistFor, fullFor }, setup, c);
         await appendFile(resultsFile, JSON.stringify(r) + '\n', { mode: 0o600 });
         done.push(r);
         ctx.print(`${setup.name} ${c.id}: ${r.status}, caught ${r.caught}/${r.expected}, ${r.findings} finding(s), ${(r.ms / 1000).toFixed(0)} s${r.note ? ` (${r.note})` : ''}`);
