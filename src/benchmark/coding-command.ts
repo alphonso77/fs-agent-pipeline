@@ -6,6 +6,7 @@ import { parseArgs, promisify } from 'node:util';
 import { assertSafeRef } from '../commands/checklist.js';
 import type { GraphContext, GraphEntry } from '../commands/run.js';
 import { loadModelsConfig } from '../models/config.js';
+import { markNonResidentUse } from '../models/guard.js';
 import { residentRestorer, stateDir } from '../models/index.js';
 import { waitForQuiet } from '../models/quiet.js';
 import { ClaudeCodeRunner, realSpawn } from '../models/runner.js';
@@ -81,6 +82,7 @@ async function runCodingBenchmark(args: string[], ctx: GraphContext): Promise<nu
   const done = await readResults(resultsFile);
   const seen = new Set(done.map((r) => `${r.setup}\u0000${r.caseId}`));
 
+  const residentModel = (await loadModelsConfig(ctx.configDir)).config.local.residentModel;
   const git = async (gitArgs: string[], cwd = repo) => (await exec('git', ['-C', cwd, ...gitArgs], { maxBuffer: 64 * 1024 * 1024 })).stdout;
   const deps: CodingDeps = {
     makeWorktree: async (c, setup) => {
@@ -99,11 +101,13 @@ async function runCodingBenchmark(args: string[], ctx: GraphContext): Promise<nu
       await git(['add', '-A'], worktree);
       return git(['diff', '--cached', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'], worktree);
     },
-    runCoder: (setup, worktree, prompt) =>
-      new ClaudeCodeRunner(
+    runCoder: (setup, worktree, prompt) => {
+      if (setup.model !== residentModel) markNonResidentUse();
+      return new ClaudeCodeRunner(
         { model: setup.model, baseUrl: setup.baseUrl, ...(setup.tools ? { tools: setup.tools } : {}), timeoutMs: (setup.timeoutMinutes ?? 30) * 60_000 },
         realSpawn,
-      ).runReport({ prompt, worktree }),
+      ).runReport({ prompt, worktree });
+    },
     grade: (c, diff) => runGrader(grader, work, c, diff),
   };
 

@@ -165,7 +165,7 @@ describe('the run guard', () => {
   });
 
   it('the run that ends last restores, whichever started first', async () => {
-    const t = setup({ alive: [100, 200] });
+    const t = setup({ alive: [100, 200], usedNonResident: () => true });
     const a = await startGuard(t.d); // pid 100, alone at start
     const b = await startGuard({ ...t.d, pid: 200 });
     const afterStarts = t.restores();
@@ -181,15 +181,24 @@ describe('the run guard', () => {
     assert.equal(t.restores(), 1);
   });
 
-  it('a normal end under withGuard restores the resident model (graphs without a registry)', async () => {
-    const t = setup();
+  it('a normal end under withGuard restores the resident model after non-resident use (graphs without a registry)', async () => {
+    const t = setup({ usedNonResident: () => true });
     const out = await withGuard(t.d, async () => 7);
     assert.equal(out, 7);
-    assert.equal(t.restores(), 2);
+    assert.equal(t.restores(), 1, 'at the end only: no dead run was found at start');
+  });
+
+  it('leaves the models alone when no run died and this one used only the resident model', async () => {
+    const t = setup({ usedNonResident: () => false });
+    const g = await startGuard(t.d);
+    await g.end('SIGTERM');
+    assert.equal(t.restores(), 0, 'a model someone loaded by hand stays loaded');
   });
 
   it('stays quiet on a machine without Ollama', async () => {
     const t = setup({
+      locks: { '55': '999999999' },
+      usedNonResident: () => true,
       restore: async () => {
         throw new TypeError('fetch failed');
       },
