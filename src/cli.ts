@@ -11,11 +11,12 @@ import { checklist, checklistVerify, realChecklistDeps } from './commands/checkl
 import { REVIEW_GRAPH } from './review/command.js';
 import { BENCHMARK_GRAPH } from './benchmark/command.js';
 import { CODING_BENCHMARK_GRAPH } from './benchmark/coding-command.js';
+import { TRIAGE_CI_GRAPH } from './ci/command.js';
 import { realPidAlive, withGuard } from './models/guard.js';
 import { residentRestorer, stateDir } from './models/index.js';
 
 /** The graphs `fsa run` can start. */
-const GRAPHS = { review: REVIEW_GRAPH, benchmark: BENCHMARK_GRAPH, 'coding-benchmark': CODING_BENCHMARK_GRAPH };
+const GRAPHS = { review: REVIEW_GRAPH, benchmark: BENCHMARK_GRAPH, 'coding-benchmark': CODING_BENCHMARK_GRAPH, 'triage-ci': TRIAGE_CI_GRAPH };
 
 const USAGE = `Usage: fsa <command> [--profile <name>]
 
@@ -23,7 +24,8 @@ Commands:
   install         Create this machine's settings file from a template
   doctor          Check this machine is ready for its profile
   run <graph>     Run a pipeline graph (lists the graphs when none is named)
-                  run review [--repo <dir>] [--base <ref> | --diff <file> --head <ref>] [--story <file>] [--ci <file>] [--label <name>]
+                  run review [--repo <dir>] [--base <ref> | --diff <file> --head <ref>] [--story <file>] [--ci <file> | --ci-run <id>] [--label <name>]
+                  run triage-ci (--run <CI run id> [--repo <dir>] | --log <file>)
                   run benchmark --cases <file> --setups <file> --label <name> [--repo <dir>] [--only <setup>]
                   run coding-benchmark --cases <file> --setups <file> --label <name> --grader <command> [--repo <dir>]
   checklist       List the review rules a change touches, from the repo's agents/checklist.json

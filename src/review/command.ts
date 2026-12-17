@@ -9,6 +9,7 @@ import { CHECKLIST_FILE, loadChecklist, matchRules, type RuleMatch } from '../ch
 import { assertSafeRef, realChecklistDeps } from '../commands/checklist.js';
 import type { GraphContext, GraphEntry } from '../commands/run.js';
 import { createRegistry, stateDir } from '../models/index.js';
+import { triageCi } from '../ci/command.js';
 import { buildFullContext } from './context.js';
 import { runReview, type ReviewResult } from './graph.js';
 import { realGit } from './repo-tools.js';
@@ -73,6 +74,8 @@ async function runReviewCommand(args: string[], ctx: GraphContext): Promise<numb
       head: { type: 'string' },
       /** A file holding the CI result for the change (e.g. a failing step and its log), for the reviewer. */
       ci: { type: 'string' },
+      /** A CI run of the change: triaged by the local model (FS-533) and given to the reviewer. */
+      'ci-run': { type: 'string' },
     },
   });
   const repo = values.repo ?? process.cwd();
@@ -100,7 +103,16 @@ async function runReviewCommand(args: string[], ctx: GraphContext): Promise<numb
   if (values.diff && !head) ctx.print('note: no --head given, so the judge sees the diff without the full files.');
   // The correctness reviewer gets the full context (ADR-0012) when the code after the change is in
   // the repository: the changed files and read-only tools, pinned to that commit, and the CI result.
-  const ci = values.ci ? await readFile(values.ci, 'utf8') : undefined;
+  if (values.ci && values['ci-run']) {
+    ctx.print('Give --ci or --ci-run, not both.');
+    return 2;
+  }
+  let ci = values.ci ? await readFile(values.ci, 'utf8') : undefined;
+  if (values['ci-run']) {
+    const t = await triageCi(ctx, { repo, runId: values['ci-run'] });
+    ci = t.text;
+    ctx.print(`CI ${t.outcome}${t.outcome === 'failed' ? (t.usedModel ? ', triaged by the local model' : ` (no local-model triage: ${t.note})`) : ''}.`);
+  }
   let full;
   if (head) {
     const git = realGit(repo);

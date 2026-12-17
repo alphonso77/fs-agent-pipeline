@@ -31,10 +31,11 @@ Settings live in `~/.config/fsa/<profile>.env` (or `FSA_CONFIG_DIR`), never in t
 `fsa run review` reviews a change the way the pipeline will, and writes the result to a file instead of posting it:
 
 ```sh
-node bin/fsa.js run review --repo ../product --label pr-123 [--base origin/main | --diff pr.diff --head <ref>] [--story story.md] [--ci ci.txt]
+node bin/fsa.js run review --repo ../product --label pr-123 [--base origin/main | --diff pr.diff --head <ref>] [--story story.md] [--ci ci.txt | --ci-run <run id>]
 ```
 
 - **One correctness reviewer with full context** (a cloud model): besides the diff it gets the full text of the changed files, the checklist rules that match the change as known traps, the CI result when given (`--ci`), and read-only tools to read and search the repository at the reviewed commit. On a benchmark of past changes with known problems, full context took one cloud model from catching half of them to two thirds.
+- **CI results by triage:** `--ci-run <run id>` triages the change's CI run (below) and hands the result to the reviewer.
 - **More reviewers are opt-in:** the rules reviewer and an independent second correctness pass run only when `models.json` gives their roles a model. Local models proved too slow, and their context too small, to review real changes, so by default they review nothing.
 - **Reviewers see the change and the story it implements,** never the author's description.
 - **A judge** (a cloud model) checks every finding against the diff and the full text of the files it names, drops what it can't confirm, sets the final severity and merges duplicates.
@@ -42,6 +43,16 @@ node bin/fsa.js run review --repo ../product --label pr-123 [--base origin/main 
 - **No verdict** when the review is incomplete: the correctness reviewer gave no usable answer, no reviewer did, or the judge failed. A failure never reads as "found nothing".
 - **Large diffs:** a local reviewer, if one is configured, has a 32K-token context window (`local.contextTokens`) and refuses a diff that doesn't fit, with a note.
 - The result (verdict, findings, dropped findings, notes, every model call with its cost) goes to `~/.local/state/fsa/reviews/<label>-<time>.md` and `.json`.
+
+## CI triage
+
+`fsa run triage-ci --run <run id> [--repo <dir>]` (or `--log <file>`) turns a CI run into which steps failed, which tests, and the key errors.
+
+- **A plain-code pass first:** it trims the failed steps' log to the test runner's or tool's own report of the failure (Mocha, node:test, Jest, tsc, ESLint, npm), drops noise (warnings, connection retries, passing tests, library stack frames), collapses repeats, and cuts the result to fit a local model.
+- **Then the local model** (the `summarizer` role) writes the triage from that extract, quoting the errors and any expected-versus-actual lines.
+- **Raw logs go only to a local model:** they can hold personal data from fixtures or app logs. With a cloud model on the summarizer role, the extract is used instead.
+- **Never blocks:** if the local model is unavailable, fails, or a quiet window is near, the extract stands in for the triage, with a note. A passing, cancelled or unfinished run needs no model.
+- Written to `~/.local/state/fsa/triage/`.
 
 ## Review checklist
 
