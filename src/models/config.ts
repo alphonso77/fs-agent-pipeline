@@ -3,6 +3,8 @@ import { join } from 'node:path';
 
 import { z } from 'zod';
 
+import { quietWindowSchema } from './quiet.js';
+
 import { DEFAULT_PRICES, type ModelPrice } from './pricing.js';
 import { CHAT_ROLES, type ChatRole } from './types.js';
 
@@ -53,7 +55,7 @@ export const modelsConfigSchema = z.strictObject({
     residentModel: z.string().min(1),
     /** Thinking tokens a local model may spend before it must answer. */
     maxThinkingTokens: z.number().int().positive(),
-    /** Tokens allowed for the forced answer once thinking hits its cap. */
+    /** Tokens allowed for the answer when thinking is on, on top of the thinking cap; also the forced answer's limit. */
     maxAnswerTokens: z.number().int().positive(),
     /** The context window local calls ask for (Ollama's num_ctx); a call whose input plus output wouldn't fit is refused. */
     contextTokens: z.number().int().positive(),
@@ -64,6 +66,23 @@ export const modelsConfigSchema = z.strictObject({
     /** Retries when a call fails while a model is loading or being swapped. */
     swapRetries: z.number().int().nonnegative(),
     swapRetryDelayMs: z.number().int().nonnegative(),
+    /**
+     * Times of day when other jobs need the local model (e.g. a nightly smoke test): local work
+     * pauses across them and leaves the resident model loaded. In `timeZone`. None by default.
+     */
+    quietWindows: z.array(quietWindowSchema).default([]),
+    /** IANA time zone of the quiet windows, e.g. America/New_York. */
+    timeZone: z
+      .string()
+      .default('UTC')
+      .refine((tz) => {
+        try {
+          new Intl.DateTimeFormat('en-US', { timeZone: tz });
+          return true;
+        } catch {
+          return false;
+        }
+      }, 'an IANA time zone, e.g. America/New_York'),
   }),
   /** Extra or corrected prices, in US dollars per million tokens. */
   prices: z.record(z.string(), priceSchema).default({}),
@@ -90,7 +109,7 @@ export const DEFAULT_MODELS_CONFIG: z.input<typeof modelsConfigSchema> = {
   local: {
     residentModel: 'qwen3.6:35b-a3b',
     maxThinkingTokens: 4096,
-    maxAnswerTokens: 2048,
+    maxAnswerTokens: 4096,
     contextTokens: 32_768,
     callTimeoutMs: 600_000,
     maxCallsPerRun: 40,

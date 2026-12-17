@@ -2,8 +2,9 @@ import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 
 import { parseUnifiedDiff } from '../checklist/diff.js';
 import type { RuleMatch } from '../checklist/rules.js';
+import { PartialChatError } from '../models/anthropic.js';
 import type { ModelRegistry } from '../models/registry.js';
-import type { ChatRole } from '../models/types.js';
+import type { ChatRole, ChatTool } from '../models/types.js';
 import {
   JUDGE_JSON_SCHEMA,
   REVIEW_JSON_SCHEMA,
@@ -11,9 +12,9 @@ import {
   type ReviewerId,
   judgeResponseSchema,
   parseJsonAnswer,
-  reviewResponseSchema,
+  parseReviewAnswer,
 } from './findings.js';
-import { CORRECTNESS_SYSTEM, INDEPENDENT_SYSTEM, JUDGE_SYSTEM, judgeUserMessage, reviewUserMessage, rulesSystem } from './prompts.js';
+import { CORRECTNESS_SYSTEM, FULL_CONTEXT_GUIDE, INDEPENDENT_SYSTEM, JUDGE_SYSTEM, fullContextUserMessage, judgeUserMessage, reviewUserMessage, rulesSystem } from './prompts.js';
 import { applyJudgements, verdictFor, type ReviewVerdict } from './verdict.js';
 
 export interface ReviewInput {
@@ -21,6 +22,19 @@ export interface ReviewInput {
   /** The story the change implements (e.g. the ticket's description). Never the author's summary. */
   story?: string;
   checklist: RuleMatch[];
+  /**
+   * Full context for the Claude reviewers (correctness, independent): the changed files, the CI
+   * result and read-only repository tools. Without it a reviewer sees only the diff and the story.
+   * Local models never get it: their context window can't hold it, and they take no tools.
+   */
+  full?: FullContext;
+}
+
+export interface FullContext {
+  /** Full text of the changed files after the change (deleted and binary files left out). */
+  files: Array<{ path: string; content: string }>;
+  ci?: string;
+  tools: ChatTool[];
 }
 
 export interface ReviewDeps {
@@ -40,6 +54,9 @@ export interface CallRecord {
   costUsd: number;
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  toolCalls?: number;
   finish: string;
 }
 
@@ -64,6 +81,79 @@ const ROLE: Record<ReviewerId, ChatRole> = {
   independent: 'reviewer_independent',
 };
 
+
+/** What one reviewer produced: its findings, its model call, and whether it answered, failed or was skipped. */
+export interface ReviewerOutcome {
+  status: 'answered' | 'failed' | 'skipped';
+  findings: Array<Finding & { reviewer: ReviewerId }>;
+  call?: CallRecord;
+  note?: string;
+  /** Wall-clock time of the model call, in milliseconds. */
+  ms: number;
+}
+
+/**
+ * Runs one reviewer on a change. Used by the graph, and alone by the benchmark (FS-525). Never
+ * throws: a failure comes back as status 'failed' with a note.
+ */
+export async function runReviewer(registry: ModelRegistry, id: ReviewerId, input: ReviewInput): Promise<ReviewerOutcome> {
+  const role = ROLE[id];
+  if (!registry.config.roles[role]) return { status: 'skipped', findings: [], note: `${id} reviewer: no model configured, skipped`, ms: 0 };
+  if (id === 'rules' && input.checklist.length === 0) return { status: 'skipped', findings: [], note: 'rules reviewer: no checklist rule applies, skipped', ms: 0 };
+  const baseSystem = id === 'rules' ? rulesSystem(input.checklist) : id === 'independent' ? INDEPENDENT_SYSTEM : CORRECTNESS_SYSTEM;
+  const started = Date.now();
+  try {
+    const model = registry.chat(role);
+    const full = id !== 'rules' && model.provider !== 'ollama' ? input.full : undefined;
+    const r = await model.chat({
+      system: full ? `${baseSystem}\n\n${FULL_CONTEXT_GUIDE}` : baseSystem,
+      messages: [{ role: 'user', content: full ? fullContextUserMessage(input.diff, input.story, full.files, input.checklist, full.ci) : reviewUserMessage(input.diff, input.story) }],
+      maxTokens: model.provider === 'ollama' ? LOCAL_REVIEW_MAX_TOKENS : REVIEW_MAX_TOKENS,
+      jsonSchema: REVIEW_JSON_SCHEMA,
+      ...(full ? { tools: full.tools } : {}),
+    });
+    const call: CallRecord = {
+      step: id,
+      provider: r.provider,
+      model: r.model,
+      costUsd: r.costUsd,
+      inputTokens: r.usage.inputTokens,
+      outputTokens: r.usage.outputTokens,
+      cacheReadTokens: r.usage.cacheReadTokens,
+      cacheWriteTokens: r.usage.cacheWriteTokens,
+      ...(r.toolCalls !== undefined ? { toolCalls: r.toolCalls } : {}),
+      finish: r.finish,
+    };
+    const ms = Date.now() - started;
+    if (r.finish === 'refusal') return { status: 'failed', findings: [], call, note: `${id} reviewer: the model declined`, ms };
+    if (r.finish === 'max_tokens') return { status: 'failed', findings: [], call, note: `${id} reviewer: the answer was cut off at the token limit`, ms };
+    const parsed = parseReviewAnswer(r.text);
+    const note = parsed.dropped ? `${id} reviewer: ${parsed.dropped} finding(s) dropped for not matching the schema` : undefined;
+    return { status: 'answered', findings: parsed.findings.map((f) => ({ ...f, reviewer: id })), call, ms, ...(note ? { note } : {}) };
+  } catch (err) {
+    // One reviewer failing doesn't stop the others; the note says what happened. A tool loop that
+    // failed partway still reports what its billed rounds cost.
+    const note = `${id} reviewer failed: ${(err as Error).message.split('\n')[0]}`;
+    if (err instanceof PartialChatError) {
+      const cfg = registry.config.roles[role]!;
+      const call: CallRecord = {
+        step: id,
+        provider: cfg.provider,
+        model: cfg.model,
+        costUsd: err.costUsd,
+        inputTokens: err.usage.inputTokens,
+        outputTokens: err.usage.outputTokens,
+        cacheReadTokens: err.usage.cacheReadTokens,
+        cacheWriteTokens: err.usage.cacheWriteTokens,
+        toolCalls: err.toolCalls,
+        finish: 'error',
+      };
+      return { status: 'failed', findings: [], call, note, ms: Date.now() - started };
+    }
+    return { status: 'failed', findings: [], note, ms: Date.now() - started };
+  }
+}
+
 const State = Annotation.Root({
   input: Annotation<ReviewInput>(),
   findings: Annotation<Array<Finding & { reviewer: ReviewerId }>>({ reducer: (a, b) => a.concat(b), default: () => [] }),
@@ -85,26 +175,13 @@ type ReviewState = typeof State.State;
  */
 export function buildReviewGraph(deps: ReviewDeps) {
   const reviewer = (id: ReviewerId) => async (s: ReviewState): Promise<Partial<ReviewState>> => {
-    const role = ROLE[id];
-    if (!deps.registry.config.roles[role]) return { notes: [`${id} reviewer: no model configured, skipped`] };
-    if (id === 'rules' && s.input.checklist.length === 0) return { notes: ['rules reviewer: no checklist rule applies, skipped'] };
-    const system = id === 'rules' ? rulesSystem(s.input.checklist) : id === 'independent' ? INDEPENDENT_SYSTEM : CORRECTNESS_SYSTEM;
-    try {
-      const model = deps.registry.chat(role);
-      const r = await model.chat({
-        system,
-        messages: [{ role: 'user', content: reviewUserMessage(s.input.diff, s.input.story) }],
-        maxTokens: model.provider === 'ollama' ? LOCAL_REVIEW_MAX_TOKENS : REVIEW_MAX_TOKENS,
-        jsonSchema: REVIEW_JSON_SCHEMA,
-      });
-      const call: CallRecord = { step: id, provider: r.provider, model: r.model, costUsd: r.costUsd, inputTokens: r.usage.inputTokens, outputTokens: r.usage.outputTokens, finish: r.finish };
-      if (r.finish === 'refusal') return { notes: [`${id} reviewer: the model declined`], calls: [call], failed: [id] };
-      const parsed = parseJsonAnswer(r.text, reviewResponseSchema);
-      return { findings: parsed.findings.map((f) => ({ ...f, reviewer: id })), calls: [call], answered: [id] };
-    } catch (err) {
-      // One reviewer failing doesn't stop the others; the note says what happened.
-      return { notes: [`${id} reviewer failed: ${(err as Error).message.split('\n')[0]}`], failed: [id] };
-    }
+    const out = await runReviewer(deps.registry, id, s.input);
+    return {
+      notes: out.note ? [out.note] : [],
+      findings: out.findings,
+      calls: out.call ? [out.call] : [],
+      ...(out.status === 'failed' ? { failed: [id] } : out.status === 'answered' ? { answered: [id] } : {}),
+    };
   };
 
   const judge = async (s: ReviewState): Promise<Partial<ReviewState>> => {

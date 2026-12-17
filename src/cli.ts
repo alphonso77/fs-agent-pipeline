@@ -9,9 +9,13 @@ import { install } from './commands/install.js';
 import { run } from './commands/run.js';
 import { checklist, checklistVerify, realChecklistDeps } from './commands/checklist.js';
 import { REVIEW_GRAPH } from './review/command.js';
+import { BENCHMARK_GRAPH } from './benchmark/command.js';
+import { CODING_BENCHMARK_GRAPH } from './benchmark/coding-command.js';
+import { realPidAlive, withGuard } from './models/guard.js';
+import { residentRestorer, stateDir } from './models/index.js';
 
 /** The graphs `fsa run` can start. */
-const GRAPHS = { review: REVIEW_GRAPH };
+const GRAPHS = { review: REVIEW_GRAPH, benchmark: BENCHMARK_GRAPH, 'coding-benchmark': CODING_BENCHMARK_GRAPH };
 
 const USAGE = `Usage: fsa <command> [--profile <name>]
 
@@ -20,6 +24,8 @@ Commands:
   doctor          Check this machine is ready for its profile
   run <graph>     Run a pipeline graph (lists the graphs when none is named)
                   run review [--repo <dir>] [--base <ref> | --diff <file>] [--story <file>] [--label <name>]
+                  run benchmark --cases <file> --setups <file> --label <name> [--repo <dir>] [--only <setup>]
+                  run coding-benchmark --cases <file> --setups <file> --label <name> --grader <command> [--repo <dir>]
   checklist       List the review rules a change touches, from the repo's agents/checklist.json
                   [--repo <dir>] [--base <ref> | --diff <file or ->] [--json]
   checklist verify  Run the checklist's own examples [--repo <dir>]
@@ -89,7 +95,13 @@ export async function main(argv: string[], print: (line: string) => void = conso
       }
       case 'run': {
         const { settings } = await loadSettings(loc, process.env);
-        return await run(rest[0], [...rest.slice(1), ...graphArgs], { settings, configDir: loc.dir, print }, GRAPHS);
+        const ctx = { settings, configDir: loc.dir, print };
+        if (!rest[0] || !Object.hasOwn(GRAPHS, rest[0])) return await run(rest[0], [...rest.slice(1), ...graphArgs], ctx, GRAPHS);
+        // A graph run keeps the resident local model in place however it ends (killed included).
+        const restore = await residentRestorer(settings, loc.dir);
+        return await withGuard({ stateDir: stateDir(settings), pid: process.pid, restore, pidAlive: realPidAlive, print }, () =>
+          run(rest[0], [...rest.slice(1), ...graphArgs], ctx, GRAPHS),
+        );
       }
       default:
         print(`Unknown command "${command}".`);

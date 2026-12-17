@@ -32,6 +32,29 @@ ${SEVERITY_GUIDE}
 ${OUTPUT_GUIDE}`;
 }
 
+/** Added to a reviewer's system prompt when it gets the full context and tools. */
+export const FULL_CONTEXT_GUIDE = `Besides the change, you get the full text of the files it changes, the project's known traps that a checklist matched to it, and the CI result when there is one. You also have read-only tools to read and search the repository as it is with the change applied. Use them to check what the change touches beyond the diff: callers of changed functions, tests that pin the old behavior, types, schema, and the code paths a failing case would take. Review the change, not the rest of the repository: report only problems this change introduces or makes worse.`;
+
+export function fullContextUserMessage(
+  diff: string,
+  story: string | undefined,
+  files: Array<{ path: string; content: string }>,
+  checklist: RuleMatch[],
+  ci: string | undefined,
+): string {
+  const traps = checklist.map((m) => `- ${m.title} (${m.ref}). Matched because: ${m.reasons.join('; ')}`).join('\n');
+  const fileText = files.map((f) => `--- ${f.path} (after the change) ---\n${f.content}`).join('\n\n');
+  return [
+    story ? `The story this change implements:\n\n${story}` : '',
+    `The change (git diff):\n\n${diff}`,
+    fileText ? `Full text of the changed files, after the change:\n\n${fileText}` : '',
+    traps ? `Known traps in this project that apply to this change (from its checklist):\n${traps}` : '',
+    ci ? `CI result for this change:\n${ci}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 export function reviewUserMessage(diff: string, story: string | undefined): string {
   return `${story ? `The story this change implements:\n\n${story}\n\n` : ''}The change (git diff):\n\n${diff}`;
 }

@@ -5,8 +5,8 @@ import type { RuleMatch } from '../src/checklist/rules.js';
 import { DEFAULT_MODELS_CONFIG, type ModelsConfig, mergeModelsConfig, parseModelsConfig } from '../src/models/config.js';
 import type { ModelRegistry } from '../src/models/registry.js';
 import type { ChatRequest, ChatResult, ChatRole } from '../src/models/types.js';
-import { parseJsonAnswer, reviewResponseSchema, type Finding } from '../src/review/findings.js';
-import { MAX_DIFF_CHARS, runReview } from '../src/review/graph.js';
+import { parseJsonAnswer, parseReviewAnswer, reviewResponseSchema, type Finding } from '../src/review/findings.js';
+import { MAX_DIFF_CHARS, runReview, runReviewer } from '../src/review/graph.js';
 import { reviewMarkdown } from '../src/review/command.js';
 import { applyJudgements, verdictFor } from '../src/review/verdict.js';
 
@@ -69,10 +69,27 @@ describe('parsing a model answer', () => {
     assert.equal(parseJsonAnswer('Here:\n```json\n' + body + '\n```', reviewResponseSchema).findings.length, 1);
     assert.throws(() => parseJsonAnswer(JSON.stringify({ findings: [{ file: 'x' }] }), reviewResponseSchema));
   });
+
+  it('does not mistake a code block quoted inside a cut-off JSON answer for the answer', () => {
+    const cut = '{"findings":[{"file":"a.ts","line":1,"problem":"see ```typescript\nconst x = 1\n``` here';
+    assert.throws(() => parseReviewAnswer(cut), /JSON/);
+  });
+
+  it('reads a JSON answer followed by a stray line of prose', () => {
+    assert.equal(parseReviewAnswer(JSON.stringify({ findings: [finding()] }) + '\nHope this helps.').findings.length, 1);
+  });
+
+  it('keeps the findings that match the schema and counts the rest', () => {
+    const body = JSON.stringify({ findings: [finding(), finding({ failingCase: '' }), finding({ line: -1 }), finding({ problem: 'second' })] });
+    const r = parseReviewAnswer(body);
+    assert.deepEqual(r.findings.map((f) => f.problem), ['off by one', 'second']);
+    assert.equal(r.dropped, 2);
+    assert.throws(() => parseReviewAnswer('{"notFindings":[]}'));
+  });
 });
 
 /** A fake registry: each role answers with what `answers` returns for its request. */
-function fakeRegistry(cfg: ModelsConfig, answers: (role: ChatRole, req: ChatRequest) => string | Error) {
+function fakeRegistry(cfg: ModelsConfig, answers: (role: ChatRole, req: ChatRequest) => string | Error | { text: string; finish: ChatResult['finish'] }) {
   const requests: Array<{ role: ChatRole; req: ChatRequest }> = [];
   let finished = 0;
   const registry = {
@@ -84,7 +101,8 @@ function fakeRegistry(cfg: ModelsConfig, answers: (role: ChatRole, req: ChatRequ
         requests.push({ role, req });
         const a = answers(role, req);
         if (a instanceof Error) throw a;
-        return { text: a, provider: cfg.roles[role]!.provider, model: cfg.roles[role]!.model, usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 }, costUsd: 0.01, finish: 'complete' };
+        const { text, finish } = typeof a === 'string' ? { text: a, finish: 'complete' as const } : a;
+        return { text, provider: cfg.roles[role]!.provider, model: cfg.roles[role]!.model, usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 }, costUsd: 0.01, finish };
       },
     }),
     finish: async () => {
@@ -99,6 +117,23 @@ const cfg = (override: Record<string, unknown> = {}) => parseModelsConfig(mergeM
 const withR3 = cfg({ roles: { reviewer_independent: { provider: 'ollama', model: 'local-coder' } } });
 const MATCH: RuleMatch = { id: 'gotcha-45', title: 'Filter by org', ref: 'docs #45', reasons: ['src/a.ts:10 adds a line'] };
 const DIFF = 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -9,1 +9,2 @@\n x\n+y\n';
+
+describe('one reviewer', () => {
+  it('fails with a clear note when the answer was cut off at the token limit', async () => {
+    const { registry } = fakeRegistry(withR3, () => ({ text: '{"findings":[{"file":"a.ts"', finish: 'max_tokens' }));
+    const r = await runReviewer(registry, 'independent', { diff: DIFF, story: 's', checklist: [] });
+    assert.equal(r.status, 'failed');
+    assert.match(r.note!, /cut off at the token limit/);
+  });
+
+  it('answers with the valid findings and notes the dropped ones', async () => {
+    const { registry } = fakeRegistry(withR3, () => JSON.stringify({ findings: [finding(), finding({ file: '' })] }));
+    const r = await runReviewer(registry, 'independent', { diff: DIFF, story: 's', checklist: [] });
+    assert.equal(r.status, 'answered');
+    assert.equal(r.findings.length, 1);
+    assert.match(r.note!, /1 finding\(s\) dropped/);
+  });
+});
 
 describe('the review graph', () => {
   it('runs every reviewer, sends the judge all findings with the files they name, and returns the verdict', async () => {
