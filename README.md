@@ -77,7 +77,7 @@ Each role (planner, architect, the reviewers, judge, QA, summarizer) names a pro
 - **Claude** goes through the official Anthropic SDK, with an `effort` per role and server-side fallback if a model declines a request. Each call reserves its worst-case cost first, so calls running in parallel can't pass the monthly cap together; the real cost, priced per model attempt, is recorded after.
 - **Local models** go through Ollama on loopback. Thinking, when on, has a token cap; if the model runs out of thinking room, a second call makes it answer from what it reasoned so far. One time limit covers a call and its retries while a model is being swapped in or out.
 - **Per run:** a cap on tokens across all providers and on the number of local calls.
-- **The resident local model stays in place:** `fsa run` reloads it however a run ends (normally, or stopped by SIGTERM, SIGINT or SIGHUP), unless another run is still going; a run killed outright is cleaned up by the next one.
+- **The resident local model stays in place:** a run that used another local model reloads the resident one however it ends (normally, or stopped by SIGTERM, SIGINT or SIGHUP), unless another run is still going. A run killed outright is cleaned up by the next one, which finds its lock. A model someone loaded by hand is otherwise left alone.
 - **Quiet windows** (`local.quietWindows`, `local.timeZone`): times of day when other jobs need the local model. Local calls, and coding-benchmark cases, that could run into one wait it out with the resident model loaded. None by default.
 
 ## Benchmarks
