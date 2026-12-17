@@ -51,39 +51,45 @@ export class AnthropicChatModel implements ChatModel {
     let toolCalls = 0;
 
     // Without tools this is one call. With tools, each round's tool_use blocks run here and their
-    // results go back; the conversation is re-sent each round, so it is cached.
-    for (let turn = 0; ; turn++) {
-      const lastTurn = tools.length > 0 && turn >= maxTurns;
-      if (lastTurn) {
-        messages.push({ role: 'user', content: 'You have used all your tool calls. Give your final answer now, without tools, in the format asked for.' });
-      }
-      const message = await this.send(req, messages, tools, lastTurn);
-      const billed = billedUsage(message, this.model, this.deps.prices);
-      usage.inputTokens += billed.usage.inputTokens;
-      usage.outputTokens += billed.usage.outputTokens;
-      usage.cacheReadTokens += billed.usage.cacheReadTokens;
-      usage.cacheWriteTokens += billed.usage.cacheWriteTokens;
-      cost += billed.cost;
-
-      if (message.stop_reason === 'tool_use' && tools.length > 0 && !lastTurn) {
-        // The reply goes back unchanged (thinking blocks included), then every result in one message.
-        messages.push({ role: 'assistant', content: message.content as Anthropic.Beta.Messages.BetaContentBlockParam[] });
-        const results: Anthropic.Beta.Messages.BetaToolResultBlockParam[] = [];
-        for (const block of message.content) {
-          if (block.type !== 'tool_use') continue;
-          toolCalls += 1;
-          results.push(await runTool(tools, block));
+    // results go back; the conversation is re-sent each round, so it is cached. A round that fails
+    // after earlier ones were billed throws a PartialChatError carrying what was spent.
+    try {
+      for (let turn = 0; ; turn++) {
+        const lastTurn = tools.length > 0 && turn >= maxTurns;
+        if (lastTurn) {
+          messages.push({ role: 'user', content: 'You have used all your tool calls. Give your final answer now, without tools, in the format asked for.' });
         }
-        messages.push({ role: 'user', content: results });
-        continue;
-      }
+        const message = await this.send(req, messages, tools, lastTurn);
+        const billed = billedUsage(message, this.model, this.deps.prices);
+        usage.inputTokens += billed.usage.inputTokens;
+        usage.outputTokens += billed.usage.outputTokens;
+        usage.cacheReadTokens += billed.usage.cacheReadTokens;
+        usage.cacheWriteTokens += billed.usage.cacheWriteTokens;
+        cost += billed.cost;
 
-      const text = message.content
-        .filter((b): b is Anthropic.Beta.Messages.BetaTextBlock => b.type === 'text')
-        .map((b) => b.text)
-        .join('');
-      const finish = message.stop_reason === 'refusal' ? 'refusal' : message.stop_reason === 'max_tokens' ? 'max_tokens' : 'complete';
-      return { text, provider: this.provider, model: message.model || this.model, usage, costUsd: cost, finish, ...(tools.length ? { toolCalls } : {}) };
+        if (message.stop_reason === 'tool_use' && tools.length > 0 && !lastTurn) {
+          // The reply goes back unchanged (thinking blocks included), then every result in one message.
+          messages.push({ role: 'assistant', content: message.content as Anthropic.Beta.Messages.BetaContentBlockParam[] });
+          const results: Anthropic.Beta.Messages.BetaToolResultBlockParam[] = [];
+          for (const block of message.content) {
+            if (block.type !== 'tool_use') continue;
+            toolCalls += 1;
+            results.push(await runTool(tools, block));
+          }
+          messages.push({ role: 'user', content: results });
+          continue;
+        }
+
+        const text = message.content
+          .filter((b): b is Anthropic.Beta.Messages.BetaTextBlock => b.type === 'text')
+          .map((b) => b.text)
+          .join('');
+        const finish = message.stop_reason === 'refusal' ? 'refusal' : message.stop_reason === 'max_tokens' ? 'max_tokens' : 'complete';
+        return { text, provider: this.provider, model: message.model || this.model, usage, costUsd: cost, finish, ...(tools.length ? { toolCalls } : {}) };
+      }
+    } catch (err) {
+      if (cost > 0 || toolCalls > 0) throw new PartialChatError(err as Error, usage, cost, toolCalls);
+      throw err;
     }
   }
 
@@ -151,6 +157,19 @@ export class AnthropicChatModel implements ChatModel {
 }
 
 const DEFAULT_MAX_TOOL_TURNS = 20;
+
+/** A tool loop that failed after some rounds were billed: the error, plus what those rounds cost. */
+export class PartialChatError extends Error {
+  constructor(
+    readonly cause: Error,
+    readonly usage: TokenUsage,
+    readonly costUsd: number,
+    readonly toolCalls: number,
+  ) {
+    super(cause.message);
+    this.name = 'PartialChatError';
+  }
+}
 /** The most text one tool result returns; a longer one is cut, and says so. */
 export const MAX_TOOL_RESULT_CHARS = 60_000;
 

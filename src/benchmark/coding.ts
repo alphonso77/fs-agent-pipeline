@@ -96,11 +96,21 @@ export function diffStats(diff: string): { added: number; removed: number; files
   let added = 0;
   let removed = 0;
   const files: string[] = [];
+  // File headers come between "diff --git" and the first "@@"; only lines inside hunks are counted,
+  // so a removed line that begins "-- " (shown as "--- ...") still counts.
+  let inHunk = false;
   for (const line of diff.split('\n')) {
-    if (line.startsWith('+++ ') || line.startsWith('--- ')) {
-      if (line.startsWith('+++ b/')) files.push(line.slice(6));
+    if (line.startsWith('diff --git ')) {
+      inHunk = false;
+      const m = / b\/(.+)$/.exec(line);
+      if (m) files.push(m[1]!);
       continue;
     }
+    if (line.startsWith('@@')) {
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) continue;
     if (line.startsWith('+')) added += 1;
     else if (line.startsWith('-')) removed += 1;
   }

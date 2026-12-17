@@ -128,6 +128,9 @@ export class ClaudeCodeRunner implements AgentRunner {
       env.ANTHROPIC_BASE_URL = this.opts.baseUrl;
       env.ANTHROPIC_API_KEY = 'local';
       delete env.ANTHROPIC_AUTH_TOKEN;
+    } else {
+      // The Claude API: never an endpoint inherited from the shell, which would receive the real key.
+      delete env.ANTHROPIC_BASE_URL;
     }
     const timeoutMs = this.opts.timeoutMs ?? 30 * 60_000;
     const out = await this.spawn('claude', args, { cwd: task.worktree, env, timeoutMs });

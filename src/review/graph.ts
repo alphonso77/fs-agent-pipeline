@@ -2,6 +2,7 @@ import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 
 import { parseUnifiedDiff } from '../checklist/diff.js';
 import type { RuleMatch } from '../checklist/rules.js';
+import { PartialChatError } from '../models/anthropic.js';
 import type { ModelRegistry } from '../models/registry.js';
 import type { ChatRole, ChatTool } from '../models/types.js';
 import {
@@ -130,8 +131,26 @@ export async function runReviewer(registry: ModelRegistry, id: ReviewerId, input
     const note = parsed.dropped ? `${id} reviewer: ${parsed.dropped} finding(s) dropped for not matching the schema` : undefined;
     return { status: 'answered', findings: parsed.findings.map((f) => ({ ...f, reviewer: id })), call, ms, ...(note ? { note } : {}) };
   } catch (err) {
-    // One reviewer failing doesn't stop the others; the note says what happened.
-    return { status: 'failed', findings: [], note: `${id} reviewer failed: ${(err as Error).message.split('\n')[0]}`, ms: Date.now() - started };
+    // One reviewer failing doesn't stop the others; the note says what happened. A tool loop that
+    // failed partway still reports what its billed rounds cost.
+    const note = `${id} reviewer failed: ${(err as Error).message.split('\n')[0]}`;
+    if (err instanceof PartialChatError) {
+      const cfg = registry.config.roles[role]!;
+      const call: CallRecord = {
+        step: id,
+        provider: cfg.provider,
+        model: cfg.model,
+        costUsd: err.costUsd,
+        inputTokens: err.usage.inputTokens,
+        outputTokens: err.usage.outputTokens,
+        cacheReadTokens: err.usage.cacheReadTokens,
+        cacheWriteTokens: err.usage.cacheWriteTokens,
+        toolCalls: err.toolCalls,
+        finish: 'error',
+      };
+      return { status: 'failed', findings: [], call, note, ms: Date.now() - started };
+    }
+    return { status: 'failed', findings: [], note, ms: Date.now() - started };
   }
 }
 

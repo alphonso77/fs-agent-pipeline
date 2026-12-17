@@ -105,6 +105,30 @@ describe('Claude tool loop', () => {
     assert.match(String(last.content), /used all your tool calls/);
   });
 
+  it('a round that fails after billed rounds reports what they cost, and the reviewer keeps it', async () => {
+    let n = 0;
+    const client = {
+      beta: {
+        messages: {
+          stream: () => ({
+            finalMessage: async () => {
+              n += 1;
+              if (n > 1) throw new Error('stream dropped');
+              return { model: 'claude-opus-5-5', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'read_file', input: { path: 'a.ts' } }], usage: { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } };
+            },
+          }),
+        },
+      },
+    } as unknown as AnthropicClientLike;
+    const DIFF = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-x\n+y\n';
+    const out = await runReviewer(registryWith(client), 'correctness', { diff: DIFF, checklist: [], full: { files: [], tools: [echoTool([])] } });
+    assert.equal(out.status, 'failed');
+    assert.match(out.note!, /stream dropped/);
+    assert.ok(out.call!.costUsd > 0, 'the billed round is reported');
+    assert.equal(out.call!.toolCalls, 1);
+    assert.equal(out.call!.finish, 'error');
+  });
+
   it('sends no tools, tool_choice or cache_control without tools', async () => {
     const { client, requests } = scriptedClient([{ stop: 'end_turn', content: [{ type: 'text', text: 'ok' }] }]);
     const r = await registryWith(client).chat('judge').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 1000 });

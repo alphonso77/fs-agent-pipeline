@@ -75,6 +75,10 @@ describe('parsing a model answer', () => {
     assert.throws(() => parseReviewAnswer(cut), /JSON/);
   });
 
+  it('reads a JSON answer followed by a stray line of prose', () => {
+    assert.equal(parseReviewAnswer(JSON.stringify({ findings: [finding()] }) + '\nHope this helps.').findings.length, 1);
+  });
+
   it('keeps the findings that match the schema and counts the rest', () => {
     const body = JSON.stringify({ findings: [finding(), finding({ failingCase: '' }), finding({ line: -1 }), finding({ problem: 'second' })] });
     const r = parseReviewAnswer(body);

@@ -90,6 +90,11 @@ describe('coding benchmark', () => {
 
   it('counts diff lines without the file headers', () => {
     assert.deepEqual(diffStats(DIFF), { added: 2, removed: 1, files: ['src/a.ts'] });
+    // A removed SQL comment line ("-- x") shows as "--- x" inside a hunk and still counts.
+    const sql = 'diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1 @@\n--- old comment\n select 1\n';
+    assert.deepEqual(diffStats(sql), { added: 0, removed: 1, files: ['q.sql'] });
+    const deleted = 'diff --git a/gone.ts b/gone.ts\ndeleted file mode 100644\n--- a/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n';
+    assert.deepEqual(diffStats(deleted), { added: 0, removed: 1, files: ['gone.ts'] });
   });
 
   it('accepts only setups with a local endpoint for now', () => {
@@ -128,6 +133,17 @@ describe('the Claude Code runner', () => {
     assert.equal(c.env.ANTHROPIC_BASE_URL, 'http://localhost:11434');
     assert.equal(c.env.ANTHROPIC_API_KEY, 'local');
     assert.equal(c.env.ANTHROPIC_AUTH_TOKEN, undefined);
+  });
+
+  it('on the Claude API, drops an endpoint inherited from the shell', async () => {
+    let env: NodeJS.ProcessEnv = {};
+    const spawn: Spawner = async (_c, _a, opts) => {
+      env = opts.env;
+      return { code: 0, stdout: '{}', stderr: '', timedOut: false };
+    };
+    await new ClaudeCodeRunner({ model: 'claude-opus-5-5' }, spawn, { ANTHROPIC_API_KEY: 'sk-real', ANTHROPIC_BASE_URL: 'http://tunnel.example' }).runReport({ prompt: 'x', worktree: '/tmp' });
+    assert.equal(env.ANTHROPIC_BASE_URL, undefined);
+    assert.equal(env.ANTHROPIC_API_KEY, 'sk-real');
   });
 
   it('reads a timeout or a crash as a failed report', () => {

@@ -92,7 +92,16 @@ export function parseJsonAnswer<T>(text: string, schema: z.ZodType<T>): T {
 
 function parseJsonText(text: string): unknown {
   const trimmed = text.trim();
-  if (trimmed.startsWith('{')) return JSON.parse(trimmed);
+  if (trimmed.startsWith('{')) {
+    try {
+      return JSON.parse(trimmed);
+    } catch (err) {
+      // A JSON object followed by a stray line of prose: parse up to the last closing brace.
+      const end = trimmed.lastIndexOf('}');
+      if (end > 0 && end < trimmed.length - 1) return JSON.parse(trimmed.slice(0, end + 1));
+      throw err;
+    }
+  }
   const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(trimmed);
   return JSON.parse((fenced ? fenced[1]! : trimmed).trim());
 }
