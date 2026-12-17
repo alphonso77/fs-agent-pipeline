@@ -1,5 +1,6 @@
 import type { ModelsConfig, OllamaRoleConfig } from './config.js';
 import { type RunBudget, estimateTokens } from './budget.js';
+import { markNonResidentUse } from './guard.js';
 import { waitForQuiet } from './quiet.js';
 import { type ChatMessage, type ChatModel, type ChatRequest, type ChatResult, type TokenUsage, ZERO_USAGE } from './types.js';
 
@@ -152,6 +153,7 @@ export class OllamaChatModel implements ChatModel {
       },
       local.callTimeoutMs,
     );
+    if (this.model !== local.residentModel) markNonResidentUse();
     const hold = run.reserve(inputEstimate, numPredict);
     try {
       run.startLocalCall();

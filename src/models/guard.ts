@@ -6,11 +6,12 @@ import { join } from 'node:path';
  *
  * Each run registers itself with a lock file of its own (local-runs/<pid>). The resident model is
  * restored, by unloading every other model and loading it, only when no other live run is
- * registered, since another run may be using a model of its own:
- * - at start: a model other than the resident one may be a leftover from a run killed outright
- *   (SIGKILL skips every handler);
- * - at the end, normal or not, including a stop by SIGTERM, SIGINT or SIGHUP.
- * A second stop signal exits at once.
+ * registered (another run may be using a model of its own), and only when this run has reason to:
+ * - at start, when it finds the lock of a run that died (SIGKILL skips every handler, so that run
+ *   may have left its model loaded);
+ * - at the end, normal or not (SIGTERM, SIGINT, SIGHUP), when this run used a local model other
+ *   than the resident one, or found a dead run's lock.
+ * A model someone loaded by hand is left alone otherwise. A second stop signal exits at once.
  */
 export interface GuardDeps {
   stateDir: string;
@@ -19,6 +20,8 @@ export interface GuardDeps {
   restore: () => Promise<{ unloaded: string[]; loaded: boolean }>;
   pidAlive: (pid: number) => boolean;
   print: (line: string) => void;
+  /** Whether this run used a local model other than the resident one. Default: markNonResidentUse was called. */
+  usedNonResident?: () => boolean;
   now?: () => number;
   fs?: GuardFs;
 }
@@ -42,6 +45,19 @@ const realFs: GuardFs = {
 };
 
 export const LOCK_DIR = 'local-runs';
+
+let usedOtherModel = false;
+/** Called when this process uses a local model other than the resident one (it must be restored after). */
+export function markNonResidentUse(): void {
+  usedOtherModel = true;
+}
+export function nonResidentUsed(): boolean {
+  return usedOtherModel;
+}
+/** For tests. */
+export function resetNonResidentUse(): void {
+  usedOtherModel = false;
+}
 /** A lock older than this is stale even if its pid is alive again (pids are reused). */
 const MAX_LOCK_AGE_MS = 24 * 60 * 60_000;
 
@@ -71,7 +87,8 @@ export async function startGuard(deps: GuardDeps): Promise<Guard> {
   const dir = join(deps.stateDir, LOCK_DIR);
   const mine = join(dir, String(deps.pid));
 
-  /** Live runs other than this one; stale lock files (dead or too old) are removed. */
+  let foundStale = false;
+  /** Live runs other than this one; stale lock files (dead or too old) are removed and noted. */
   const others = async (): Promise<number[]> => {
     const live: number[] = [];
     for (const name of await fs.list(dir)) {
@@ -84,7 +101,10 @@ export async function startGuard(deps: GuardDeps): Promise<Guard> {
         continue;
       }
       if (deps.pidAlive(pid) && now() - started < MAX_LOCK_AGE_MS) live.push(pid);
-      else await fs.rm(join(dir, name)).catch(() => undefined);
+      else {
+        foundStale = true;
+        await fs.rm(join(dir, name)).catch(() => undefined);
+      }
     }
     return live;
   };
@@ -99,10 +119,14 @@ export async function startGuard(deps: GuardDeps): Promise<Guard> {
     }
   };
 
+  const usedNonResident = deps.usedNonResident ?? nonResidentUsed;
   await fs.mkdir(dir);
   // Register first, so a run starting a moment later sees this one and leaves its model alone.
   await fs.write(mine, String(now()));
-  await restoreIfAlone('start');
+  // Clean up only after a dead run (others() notes one while it clears stale locks); the restore
+  // checks again that no other run is live.
+  await others();
+  if (foundStale) await restoreIfAlone('start');
 
   let ended = false;
   return {
@@ -111,7 +135,7 @@ export async function startGuard(deps: GuardDeps): Promise<Guard> {
       ended = true;
       if (reason) deps.print(`Stopping (${reason}): restoring the resident local model first.`);
       try {
-        await restoreIfAlone('end');
+        if (usedNonResident() || foundStale) await restoreIfAlone('end');
       } finally {
         await fs.rm(mine).catch(() => undefined);
       }

@@ -137,6 +137,18 @@ describe('Claude tool loop', () => {
     assert.equal(requests[0]!.cache_control, undefined);
   });
 
+  it('a call to a local model other than the resident one marks the run for a restore at its end', async () => {
+    const { nonResidentUsed, resetNonResidentUse } = await import('../src/models/guard.js');
+    resetNonResidentUse();
+    const resident = registryWith(scriptedClient([]).client, { reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b' } });
+    await resident.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }).catch(() => undefined);
+    assert.equal(nonResidentUsed(), false);
+    const other = registryWith(scriptedClient([]).client, { reviewer_rules: { provider: 'ollama', model: 'glm-4.7-flash' } });
+    await other.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }).catch(() => undefined);
+    assert.equal(nonResidentUsed(), true);
+    resetNonResidentUse();
+  });
+
   it('a local model refuses a request with tools', async () => {
     const reg = registryWith(scriptedClient([]).client, { reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b' } });
     await assert.rejects(reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100, tools: [echoTool([])] }), /not given tools/);
