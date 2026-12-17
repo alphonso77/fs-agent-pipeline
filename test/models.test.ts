@@ -53,7 +53,16 @@ function fakeOllama(handlers: Array<(body: Record<string, unknown>, path: string
     calls.push({ path, body });
     const h = handlers[calls.length - 1];
     if (!h) throw new Error(`unexpected request ${calls.length} to ${path}`);
-    return h(body, path);
+    const res = await h(body, path);
+    // Chat answers are streamed: a handler's single JSON object becomes the stream's final line.
+    if (path !== '/api/chat' || !res.ok) return res;
+    const text = await res.text();
+    try {
+      const obj = JSON.parse(text) as Record<string, unknown>;
+      return new Response(JSON.stringify({ done: true, ...obj }) + '\n', { status: res.status });
+    } catch {
+      return new Response(text, { status: res.status });
+    }
   }) as unknown as typeof fetch;
   return { fetchFn, calls };
 }
@@ -470,5 +479,37 @@ describe('the local context window (FS-524 pre-review)', () => {
     assert.equal((calls[0]!.body.options as { num_ctx: number }).num_ctx, 1000);
     await assert.rejects(reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x'.repeat(3000) }], maxTokens: 100 }), /doesn't fit the local context window/);
     assert.equal(calls.length, 1);
+  });
+});
+
+describe('streamed Ollama answers (FS-525 benchmark fix)', () => {
+  it('asks for a stream and joins its pieces', async () => {
+    const lines = [
+      { model: 'qwen3.6:35b-a3b', message: { content: '', thinking: 'thinking ' }, done: false },
+      { message: { content: '{"findings":', thinking: 'more' }, done: false },
+      { message: { content: '[]}' }, done: true, done_reason: 'stop', prompt_eval_count: 900, eval_count: 40 },
+    ];
+    const body = lines.map((l) => JSON.stringify(l)).join('\n') + '\n';
+    const { fetchFn, calls } = fakeOllama([() => new Response(body)]);
+    const { reg } = registry(config(), { fetchFn });
+    const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
+    assert.equal(calls[0]!.body.stream, true);
+    assert.equal(r.text, '{"findings":[]}');
+    assert.deepEqual(r.usage, { inputTokens: 900, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  });
+
+  it('treats a stream cut off before its last line as a dropped connection, and retries', async () => {
+    const cut = JSON.stringify({ message: { content: 'partial' }, done: false }) + '\n';
+    const { fetchFn, calls } = fakeOllama([() => new Response(cut), () => json({ message: { content: 'ok' }, done_reason: 'stop' })]);
+    const { reg } = registry(config(), { fetchFn });
+    const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
+    assert.equal(r.text, 'ok');
+    assert.equal(calls.length, 2);
+  });
+
+  it('turns an error line in the stream into a server error', async () => {
+    const { fetchFn } = fakeOllama(Array.from({ length: 4 }, () => () => new Response(JSON.stringify({ error: 'model failed to load' }) + '\n')));
+    const { reg } = registry(config(), { fetchFn });
+    await assert.rejects(reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), /model failed to load/);
   });
 });

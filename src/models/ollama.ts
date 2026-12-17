@@ -141,7 +141,9 @@ export class OllamaChatModel implements ChatModel {
       throw err;
     }
     // `format` constrains the answer to a JSON Schema (Ollama's structured outputs).
-    const body = JSON.stringify({ model: this.model, messages, stream: false, think, options: { num_predict: numPredict, num_ctx: local.contextTokens }, ...(format ? { format } : {}) });
+    // Streamed: Ollama starts the response at once and sends the answer in pieces. Not streamed, it
+    // sends nothing until it's done, and fetch gives up on headers that take over 5 minutes.
+    const body = JSON.stringify({ model: this.model, messages, stream: true, think, options: { num_predict: numPredict, num_ctx: local.contextTokens }, ...(format ? { format } : {}) });
     let r: OllamaChatResponse;
     try {
       r = await withSwapRetry(this.deps, async (signal) => {
@@ -152,7 +154,7 @@ export class OllamaChatModel implements ChatModel {
           signal,
         });
         if (!res.ok) throw new OllamaHttpError(res.status, await res.text());
-        return (await res.json()) as OllamaChatResponse;
+        return readChatStream(res);
       });
     } catch (err) {
       // Local calls cost nothing; a failed one releases its hold without counting tokens.
@@ -175,6 +177,48 @@ export class LocalCallTimeoutError extends Error {
  * Runs `fn`, retrying across a model swap. One deadline (callTimeoutMs) covers every attempt and
  * the pauses between them: each attempt is aborted at the deadline, and no retry starts after it.
  */
+
+/**
+ * Reads Ollama's streamed chat answer (one JSON object per line) into the same shape as a
+ * non-streamed one: content and thinking concatenated, counts and done_reason from the last line.
+ */
+export async function readChatStream(res: Response): Promise<OllamaChatResponse> {
+  const out: OllamaChatResponse = { message: { content: '', thinking: '' } };
+  const decoder = new TextDecoder();
+  let buf = '';
+  let done = false;
+  const take = (line: string) => {
+    if (!line.trim()) return;
+    const part = JSON.parse(line) as OllamaChatResponse & { done?: boolean; error?: string };
+    if (part.error) throw new OllamaHttpError(500, part.error);
+    out.model = part.model ?? out.model;
+    out.message!.content! += part.message?.content ?? '';
+    out.message!.thinking! += part.message?.thinking ?? '';
+    if (part.done) {
+      done = true;
+      out.done_reason = part.done_reason;
+      out.prompt_eval_count = part.prompt_eval_count;
+      out.eval_count = part.eval_count;
+    }
+  };
+  const reader = res.body?.getReader();
+  if (!reader) throw new OllamaHttpError(502, 'empty response body');
+  for (;;) {
+    const { value, done: end } = await reader.read();
+    if (end) break;
+    buf += decoder.decode(value, { stream: true });
+    let nl: number;
+    while ((nl = buf.indexOf('\n')) !== -1) {
+      take(buf.slice(0, nl));
+      buf = buf.slice(nl + 1);
+    }
+  }
+  take(buf + decoder.decode());
+  // A stream that ends without its final line was cut off: treat it like a dropped connection.
+  if (!done) throw new TypeError('Ollama stream ended before the answer was complete');
+  return out;
+}
+
 async function withSwapRetry<T>(deps: OllamaDeps, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const sleep = deps.sleep ?? sleepReal;
   const now = deps.now ?? Date.now;
