@@ -111,7 +111,7 @@ async function runReviewCommand(args: string[], ctx: GraphContext): Promise<numb
   if (values['ci-run']) {
     const t = await triageCi(ctx, { repo, runId: values['ci-run'] });
     ci = t.text;
-    ctx.print(`CI ${t.outcome}${t.outcome === 'failed' ? (t.usedModel ? ', triaged by the local model' : ` (no local-model triage: ${t.note})`) : ''}.`);
+    ctx.print(`CI ${t.outcome}${t.outcome === 'failed' ? (t.usedModel ? ', triaged by the summarizer' : ` (no summarizer triage: ${t.note})`) : ''}.`);
   }
   let full;
   if (head) {

@@ -92,7 +92,7 @@ async function runTriageCommand(args: string[], ctx: GraphContext): Promise<numb
   const file = join(dir, `${name}.md`);
   await writeFile(file, r.text + '\n', { mode: 0o600 });
   ctx.print(r.text);
-  ctx.print(`\n(${r.usedModel ? 'triaged by the local model' : r.note ? `no local-model triage: ${r.note}` : 'no model needed'}; written to ${file})`);
+  ctx.print(`\n(${r.usedModel ? 'triaged by the summarizer' : r.note ? `no summarizer triage: ${r.note}` : 'no model needed'}; written to ${file})`);
   return 0;
 }
 
