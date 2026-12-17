@@ -54,7 +54,7 @@ function retryable(err: unknown): boolean {
 
 /**
  * A local model through Ollama's native chat API. Thinking, when on, is capped: if the model
- * spends its thinking allowance without answering, a second call without thinking forces an
+ * hits the call's cap before finishing its answer, a second call without thinking forces an
  * answer from what it reasoned so far. Local calls cost nothing, but count against the run's
  * token cap and its local call limit.
  */
@@ -79,19 +79,18 @@ export class OllamaChatModel implements ChatModel {
       return this.result(r.message?.content ?? '', r, r.done_reason === 'length' ? 'max_tokens' : 'complete');
     }
 
-    // Thinking and the answer share num_predict, so the first call allows the thinking cap
-    // plus room for an answer.
-    const firstLimit = Math.min(req.maxTokens, local.maxThinkingTokens + local.maxAnswerTokens);
-    const first = await this.call(messages, true, firstLimit, inputEstimate, req.jsonSchema);
-    const answer = first.message?.content ?? '';
-    if (answer.trim() || first.done_reason !== 'length') {
-      return this.result(answer, first, first.done_reason === 'length' ? 'max_tokens' : 'complete');
-    }
-
-    // The cap was hit while still thinking: ask for the answer, handing back the reasoning so far.
-    // That call re-sends the input plus the reasoning, and is held against the run cap like any other.
-    const thinking = first.message?.thinking ?? '';
+    // Thinking and the answer share num_predict, so the first call allows the thinking cap plus
+    // room for the answer. req.maxTokens caps the answer, never the thinking: a reviewer that may
+    // think 4,096 tokens and answer 4,096 needs 8,192 here.
     const answerLimit = Math.min(local.maxAnswerTokens, req.maxTokens);
+    const first = await this.call(messages, true, local.maxThinkingTokens + answerLimit, inputEstimate, req.jsonSchema);
+    const answer = first.message?.content ?? '';
+    if (first.done_reason !== 'length') return this.result(answer, first, 'complete');
+
+    // The cap was hit, while still thinking or partway through the answer (which is then cut off
+    // and unusable): ask for the answer, handing back the reasoning so far. That call re-sends the
+    // input plus the reasoning, and is held against the run cap like any other.
+    const thinking = first.message?.thinking ?? '';
     const forced: ChatMessage[] = [
       ...req.messages,
       {
@@ -106,7 +105,8 @@ export class OllamaChatModel implements ChatModel {
       inputEstimate + estimateTokens(thinking),
       req.jsonSchema,
     );
-    return this.result(second.message?.content ?? '', second, 'forced_answer', first);
+    // A forced answer that also hits the cap is cut off: say so, rather than pass it on as whole.
+    return this.result(second.message?.content ?? '', second, second.done_reason === 'length' ? 'max_tokens' : 'forced_answer', first);
   }
 
   private result(text: string, r: OllamaChatResponse, finish: ChatResult['finish'], earlier?: OllamaChatResponse): ChatResult {

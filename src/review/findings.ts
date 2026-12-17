@@ -82,16 +82,33 @@ export const JUDGE_JSON_SCHEMA = {
 } as const;
 
 /**
- * Parses a model's JSON answer against a schema. The text is tried as JSON first (it may quote
- * code with backticks inside a string); only if that fails is a fenced block unwrapped.
+ * Parses a model's JSON answer against a schema. An answer that starts as a JSON object is parsed
+ * as one (it may quote code fenced in backticks inside a string, which must not be mistaken for the
+ * answer); otherwise a fenced block is unwrapped.
  */
 export function parseJsonAnswer<T>(text: string, schema: z.ZodType<T>): T {
+  return schema.parse(parseJsonText(text));
+}
+
+function parseJsonText(text: string): unknown {
   const trimmed = text.trim();
-  try {
-    return schema.parse(JSON.parse(trimmed));
-  } catch (first) {
-    const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(trimmed);
-    if (!fenced) throw first;
-    return schema.parse(JSON.parse(fenced[1]!.trim()));
+  if (trimmed.startsWith('{')) return JSON.parse(trimmed);
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(trimmed);
+  return JSON.parse((fenced ? fenced[1]! : trimmed).trim());
+}
+
+/**
+ * Parses a reviewer's answer, keeping each finding that matches the schema and counting the rest.
+ * Structured output holds a model to the JSON shape, but not to every rule here (a non-empty
+ * string, a line that isn't negative), and one bad finding shouldn't cost the others.
+ */
+export function parseReviewAnswer(text: string): { findings: Finding[]; dropped: number } {
+  const raw = parseJsonText(text);
+  const shape = z.object({ findings: z.array(z.unknown()) }).parse(raw);
+  const findings: Finding[] = [];
+  for (const f of shape.findings) {
+    const ok = findingSchema.safeParse(f);
+    if (ok.success) findings.push(ok.data);
   }
+  return { findings, dropped: shape.findings.length - findings.length };
 }

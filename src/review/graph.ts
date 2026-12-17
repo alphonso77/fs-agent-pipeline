@@ -11,7 +11,7 @@ import {
   type ReviewerId,
   judgeResponseSchema,
   parseJsonAnswer,
-  reviewResponseSchema,
+  parseReviewAnswer,
 } from './findings.js';
 import { CORRECTNESS_SYSTEM, INDEPENDENT_SYSTEM, JUDGE_SYSTEM, judgeUserMessage, reviewUserMessage, rulesSystem } from './prompts.js';
 import { applyJudgements, verdictFor, type ReviewVerdict } from './verdict.js';
@@ -96,8 +96,10 @@ export async function runReviewer(registry: ModelRegistry, id: ReviewerId, input
     const call: CallRecord = { step: id, provider: r.provider, model: r.model, costUsd: r.costUsd, inputTokens: r.usage.inputTokens, outputTokens: r.usage.outputTokens, finish: r.finish };
     const ms = Date.now() - started;
     if (r.finish === 'refusal') return { status: 'failed', findings: [], call, note: `${id} reviewer: the model declined`, ms };
-    const parsed = parseJsonAnswer(r.text, reviewResponseSchema);
-    return { status: 'answered', findings: parsed.findings.map((f) => ({ ...f, reviewer: id })), call, ms };
+    if (r.finish === 'max_tokens') return { status: 'failed', findings: [], call, note: `${id} reviewer: the answer was cut off at the token limit`, ms };
+    const parsed = parseReviewAnswer(r.text);
+    const note = parsed.dropped ? `${id} reviewer: ${parsed.dropped} finding(s) dropped for not matching the schema` : undefined;
+    return { status: 'answered', findings: parsed.findings.map((f) => ({ ...f, reviewer: id })), call, ms, ...(note ? { note } : {}) };
   } catch (err) {
     // One reviewer failing doesn't stop the others; the note says what happened.
     return { status: 'failed', findings: [], note: `${id} reviewer failed: ${(err as Error).message.split('\n')[0]}`, ms: Date.now() - started };

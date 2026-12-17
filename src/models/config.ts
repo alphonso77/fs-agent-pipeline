@@ -53,7 +53,7 @@ export const modelsConfigSchema = z.strictObject({
     residentModel: z.string().min(1),
     /** Thinking tokens a local model may spend before it must answer. */
     maxThinkingTokens: z.number().int().positive(),
-    /** Tokens allowed for the forced answer once thinking hits its cap. */
+    /** Tokens allowed for the answer when thinking is on, on top of the thinking cap; also the forced answer's limit. */
     maxAnswerTokens: z.number().int().positive(),
     /** The context window local calls ask for (Ollama's num_ctx); a call whose input plus output wouldn't fit is refused. */
     contextTokens: z.number().int().positive(),
@@ -90,7 +90,7 @@ export const DEFAULT_MODELS_CONFIG: z.input<typeof modelsConfigSchema> = {
   local: {
     residentModel: 'qwen3.6:35b-a3b',
     maxThinkingTokens: 4096,
-    maxAnswerTokens: 2048,
+    maxAnswerTokens: 4096,
     contextTokens: 32_768,
     callTimeoutMs: 600_000,
     maxCallsPerRun: 40,

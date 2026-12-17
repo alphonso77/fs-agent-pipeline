@@ -331,11 +331,46 @@ describe('Ollama provider', () => {
     const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 100_000 });
     assert.equal(r.finish, 'forced_answer');
     assert.equal(r.text, 'final finding');
-    assert.deepEqual(calls[0]!.body.options, { num_predict: 4096 + 2048, num_ctx: 32_768 });
+    assert.deepEqual(calls[0]!.body.options, { num_predict: 4096 + 4096, num_ctx: 32_768 }, 'thinking cap plus the answer cap');
+    assert.deepEqual(calls[1]!.body.options, { num_predict: 4096, num_ctx: 32_768 });
     assert.equal(calls[1]!.body.think, false);
     const last = (calls[1]!.body.messages as Array<{ content: string }>).at(-1)!;
     assert.match(last.content, /step 1, step 2/);
     assert.equal(r.usage.outputTokens, 6144 + 20);
+  });
+
+  it('forces an answer when the cap cuts off an answer already started', async () => {
+    const cfg = config({ roles: { reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } } });
+    const { fetchFn, calls } = fakeOllama([
+      () => json({ message: { content: '{"findings":[{"file":"a', thinking: 'long reasoning' }, done_reason: 'length', prompt_eval_count: 100, eval_count: 8192 }),
+      () => answer('{"findings":[]}'),
+    ]);
+    const { reg } = registry(cfg, { fetchFn });
+    const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 4096 });
+    assert.equal(calls.length, 2);
+    assert.equal(r.finish, 'forced_answer');
+    assert.equal(r.text, '{"findings":[]}');
+    assert.deepEqual(calls[0]!.body.options, { num_predict: 4096 + 4096, num_ctx: 32_768 }, 'maxTokens caps the answer, not the thinking');
+  });
+
+  it('reports a forced answer that is itself cut off as max_tokens', async () => {
+    const cfg = config({ roles: { reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } } });
+    const { fetchFn } = fakeOllama([
+      () => json({ message: { content: '', thinking: 'x' }, done_reason: 'length', prompt_eval_count: 100, eval_count: 8192 }),
+      () => answer('{"findings":[{"file":"a', { done_reason: 'length' }),
+    ]);
+    const { reg } = registry(cfg, { fetchFn });
+    const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 4096 });
+    assert.equal(r.finish, 'max_tokens');
+  });
+
+  it('answers in one call when thinking finishes within the cap', async () => {
+    const cfg = config({ roles: { reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } } });
+    const { fetchFn, calls } = fakeOllama([() => answer('{"findings":[]}', { message: { content: '{"findings":[]}', thinking: 'short' } })]);
+    const { reg } = registry(cfg, { fetchFn });
+    const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 4096 });
+    assert.equal(calls.length, 1);
+    assert.equal(r.finish, 'complete');
   });
 
   it('retries across a model swap (5xx, then a dropped connection) and then succeeds', async () => {
