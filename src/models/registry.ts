@@ -2,7 +2,7 @@ import { type AnthropicClientLike, AnthropicChatModel } from './anthropic.js';
 import { type MonthlyBudget, RunBudget } from './budget.js';
 import { type ModelsConfig, priceTable, roleConfigFor } from './config.js';
 import { OllamaChatModel, keepResident, loadedModels } from './ollama.js';
-import { ApiAgentRunner, ClaudeCodeRunner, type AgentRunner } from './runner.js';
+import { ApiAgentRunner, NotBuiltYetError, type AgentRunner } from './runner.js';
 import type { ChatModel, ChatRole } from './types.js';
 
 export interface RegistryDeps {
@@ -51,7 +51,17 @@ export class ModelRegistry {
   }
 
   coder(): AgentRunner {
-    return this.config.coder.runner === 'claude-code' ? new ClaudeCodeRunner() : new ApiAgentRunner(this.config.coder.model);
+    // The pipeline's coder is wired with M5: a Claude Code run on the API must be held against the
+    // monthly budget first. The coding benchmark uses ClaudeCodeRunner directly, on a local model.
+    if (this.config.coder.runner === 'claude-code') {
+      return {
+        kind: 'claude-code',
+        run: async () => {
+          throw new NotBuiltYetError('The pipeline coder (Claude Code with budget tracking)');
+        },
+      };
+    }
+    return new ApiAgentRunner(this.config.coder.model);
   }
 
   /**
