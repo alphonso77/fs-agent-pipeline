@@ -3,6 +3,8 @@ import { join } from 'node:path';
 
 import { z } from 'zod';
 
+import { quietWindowSchema } from './quiet.js';
+
 import { DEFAULT_PRICES, type ModelPrice } from './pricing.js';
 import { CHAT_ROLES, type ChatRole } from './types.js';
 
@@ -64,6 +66,23 @@ export const modelsConfigSchema = z.strictObject({
     /** Retries when a call fails while a model is loading or being swapped. */
     swapRetries: z.number().int().nonnegative(),
     swapRetryDelayMs: z.number().int().nonnegative(),
+    /**
+     * Times of day when other jobs need the local model (e.g. a nightly smoke test): local work
+     * pauses across them and leaves the resident model loaded. In `timeZone`. None by default.
+     */
+    quietWindows: z.array(quietWindowSchema).default([]),
+    /** IANA time zone of the quiet windows, e.g. America/New_York. */
+    timeZone: z
+      .string()
+      .default('UTC')
+      .refine((tz) => {
+        try {
+          new Intl.DateTimeFormat('en-US', { timeZone: tz });
+          return true;
+        } catch {
+          return false;
+        }
+      }, 'an IANA time zone, e.g. America/New_York'),
   }),
   /** Extra or corrected prices, in US dollars per million tokens. */
   prices: z.record(z.string(), priceSchema).default({}),

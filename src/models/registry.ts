@@ -14,6 +14,7 @@ export interface RegistryDeps {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   onRetry?: (attempt: number, reason: string) => void;
+  onPause?: (line: string) => void;
 }
 
 /**
@@ -47,6 +48,7 @@ export class ModelRegistry {
       sleep: this.deps.sleep,
       now: this.deps.now,
       onRetry: this.deps.onRetry,
+      onPause: this.deps.onPause,
     });
   }
 

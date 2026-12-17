@@ -5,7 +5,9 @@ import { parseArgs, promisify } from 'node:util';
 
 import { assertSafeRef } from '../commands/checklist.js';
 import type { GraphContext, GraphEntry } from '../commands/run.js';
-import { stateDir } from '../models/index.js';
+import { loadModelsConfig } from '../models/config.js';
+import { residentRestorer, stateDir } from '../models/index.js';
+import { waitForQuiet } from '../models/quiet.js';
 import { ClaudeCodeRunner, realSpawn } from '../models/runner.js';
 import {
   codingCasesFileSchema,
@@ -105,9 +107,23 @@ async function runCodingBenchmark(args: string[], ctx: GraphContext): Promise<nu
     grade: (c, diff) => runGrader(grader, work, c, diff),
   };
 
+  // A Claude Code run can't be paused midway, so a case starts only when its whole time limit
+  // fits before the next quiet window; otherwise the run waits the window out.
+  const { config } = await loadModelsConfig(ctx.configDir);
+  const restore = await residentRestorer(ctx.settings, ctx.configDir);
+  const quiet = {
+    windows: config.local.quietWindows,
+    timeZone: config.local.timeZone,
+    log: ctx.print,
+    beforePause: async () => {
+      await restore();
+    },
+  };
+
   for (const setup of setups) {
     for (const c of cases) {
       if (seen.has(`${setup.name}\u0000${c.id}`)) continue;
+      await waitForQuiet(quiet, (setup.timeoutMinutes ?? 30) * 60_000, `the coding benchmark (${c.id})`);
       const r = await runCodingCase(deps, setup, c);
       await appendFile(resultsFile, JSON.stringify(r) + '\n', { mode: 0o600 });
       done.push(r);

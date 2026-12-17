@@ -1,5 +1,6 @@
 import type { ModelsConfig, OllamaRoleConfig } from './config.js';
 import { type RunBudget, estimateTokens } from './budget.js';
+import { waitForQuiet } from './quiet.js';
 import { type ChatMessage, type ChatModel, type ChatRequest, type ChatResult, type TokenUsage, ZERO_USAGE } from './types.js';
 
 export interface OllamaDeps {
@@ -12,6 +13,8 @@ export interface OllamaDeps {
   now?: () => number;
   /** Called before each retry, for logging. */
   onRetry?: (attempt: number, reason: string) => void;
+  /** Logs a pause for a quiet window. */
+  onPause?: (line: string) => void;
 }
 
 interface OllamaChatResponse {
@@ -134,6 +137,21 @@ export class OllamaChatModel implements ChatModel {
     const { run, local } = this.deps;
     // Ollama drops whatever doesn't fit num_ctx without saying so; refuse instead.
     if (inputEstimate + numPredict > local.contextTokens) throw new ContextTooLargeError(inputEstimate + numPredict, local.contextTokens);
+    // Leave the local model to other jobs in their quiet windows: a call that could run into one
+    // waits it out, with the resident model loaded for them.
+    await waitForQuiet(
+      {
+        windows: local.quietWindows,
+        timeZone: local.timeZone,
+        now: this.deps.now,
+        sleep: this.deps.sleep,
+        log: this.deps.onPause,
+        beforePause: async () => {
+          await restoreResident(this.deps, local.residentModel);
+        },
+      },
+      local.callTimeoutMs,
+    );
     const hold = run.reserve(inputEstimate, numPredict);
     try {
       run.startLocalCall();
@@ -255,6 +273,29 @@ export async function keepResident(deps: Pick<OllamaDeps, 'fetch' | 'baseUrl' | 
     if (!res.ok) throw new OllamaHttpError(res.status, await res.text());
     await res.arrayBuffer();
   });
+}
+
+/**
+ * Puts the resident model back: unloads any other model and loads the resident one to stay.
+ * Used when a run ends, when it is stopped, before a quiet window, and when a run finds a model
+ * left loaded by a run that was killed.
+ */
+export async function restoreResident(deps: Pick<OllamaDeps, 'fetch' | 'baseUrl' | 'local' | 'sleep' | 'onRetry'>, model: string): Promise<{ unloaded: string[]; loaded: boolean }> {
+  const loaded = await loadedModels(deps);
+  const others = loaded.filter((m) => m !== model);
+  for (const other of others) {
+    const res = await deps.fetch(new URL('/api/generate', deps.baseUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: other, keep_alive: 0 }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok) throw new OllamaHttpError(res.status, await res.text());
+    await res.arrayBuffer();
+  }
+  const needLoad = !loaded.includes(model);
+  if (needLoad) await keepResident(deps, model);
+  return { unloaded: others, loaded: needLoad };
 }
 
 /** Names of the models Ollama has loaded right now. */

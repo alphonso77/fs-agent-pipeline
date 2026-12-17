@@ -6,6 +6,7 @@ import { DEFAULT_OLLAMA_URL } from '../checks.js';
 import { realAnthropicClient } from './anthropic.js';
 import { MonthlyBudget, fileSpendStore } from './budget.js';
 import { loadModelsConfig, type ModelsConfig } from './config.js';
+import { restoreResident } from './ollama.js';
 import { ModelRegistry } from './registry.js';
 
 export { ModelRegistry } from './registry.js';
@@ -31,5 +32,13 @@ export function registryFromConfig(settings: Settings, config: ModelsConfig, log
     fetch: globalThis.fetch,
     ollamaUrl: settings.OLLAMA_URL || DEFAULT_OLLAMA_URL,
     onRetry: (attempt, reason) => log(`local model call failed (${reason}); retry ${attempt} after a pause`),
+    onPause: log,
   });
+}
+
+/** Restores the configured resident local model on this machine's Ollama (see guard.ts). */
+export async function residentRestorer(settings: Settings, configDir: string): Promise<() => Promise<{ unloaded: string[]; loaded: boolean }>> {
+  const { config } = await loadModelsConfig(configDir);
+  const deps = { fetch: globalThis.fetch, baseUrl: settings.OLLAMA_URL || DEFAULT_OLLAMA_URL, local: config.local };
+  return () => restoreResident(deps, config.local.residentModel);
 }
