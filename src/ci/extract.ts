@@ -21,7 +21,6 @@ const TIMESTAMP = /^﻿?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?/;
 /** Lines that are noise in any project's log, however often they repeat. */
 const NOISE = [
   /DeprecationWarning|ExperimentalWarning/,
-  /ECONNREFUSED|ECONNRESET/,
   /^\s*at (?:node:|internal\/|process\.|async )/, // runtime frames of a stack trace
   /node_modules\/(?!.*\.test\.)/, // library frames
   /^##\[(?:group|endgroup)\]/,
@@ -42,8 +41,11 @@ const FAILURE_START = [
   /^npm ERR!|^npm error /,
 ];
 
+/** The heading of one failure in a runner's report. */
+const FAILURE_HEADING = /^\s*(?:\d+\) |● )/;
+
 /** Lines worth keeping wherever they appear. */
-const SIGNAL = [/\b(?:Error|Exception|AssertionError|FAILED?|failing)\b/, /error TS\d+:/, /^##\[error\]/, /✖/, /expected .* to /i];
+const SIGNAL = [/\b(?:Error|Exception|AssertionError|FAILED?|failing)\b/, /\bE[A-Z]{3,}\b.*\d+\.\d+\.\d+\.\d+/, /error TS\d+:/, /^##\[error\]/, /✖/, /expected .* to /i];
 
 /**
  * Parses a log. GitHub's failed-step log is "<job>\t<step>\t<timestamp> <text>" per line; any other
@@ -86,9 +88,12 @@ export function extractFailures(raw: string, failingSteps: string[] = []): Extra
     const start = g.lines.findIndex((l) => FAILURE_START.some((re) => re.test(l.text)));
     if (start !== -1) foundFailureSection = true;
     const kept: string[] = [];
-    const seen = new Map<string, number>();
+    // Repeats collapse within one failure: each numbered failure (Mocha's "2) ...", Jest's "●")
+    // starts afresh, so a second failure that looks like the first is never dropped.
+    let seen = new Map<string, number>();
     const keep = (text: string) => {
       if (NOISE.some((re) => re.test(text))) return;
+      if (FAILURE_HEADING.test(text)) seen = new Map();
       const k = shape(text);
       const n = (seen.get(k) ?? 0) + 1;
       seen.set(k, n);

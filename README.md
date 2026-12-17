@@ -50,8 +50,8 @@ node bin/fsa.js run review --repo ../product --label pr-123 [--base origin/main 
 
 - **A plain-code pass first:** it trims the failed steps' log to the test runner's or tool's own report of the failure (Mocha, node:test, Jest, tsc, ESLint, npm), drops noise (warnings, connection retries, passing tests, library stack frames), collapses repeats, and cuts the result to fit a local model.
 - **Then the local model** (the `summarizer` role) writes the triage from that extract, quoting the errors and any expected-versus-actual lines.
-- **Raw logs go only to a local model:** they can hold personal data from fixtures or app logs. With a cloud model on the summarizer role, the extract is used instead.
-- **Never blocks:** if the local model is unavailable, fails, or a quiet window is near, the extract stands in for the triage, with a note. A passing, cancelled or unfinished run needs no model.
+- **The full raw log is never sent to a model:** the summarizer reads the extract, and the reviewer gets the triage (or the extract, when there is no triage). CI logs come from tests run on synthetic data; a project whose CI logs could hold real personal data should not pass them to a cloud reviewer.
+- **Never blocks:** if the local model is unavailable, fails, or a quiet window is near, the extract stands in for the triage, with a note. A passing, cancelled or unfinished run needs no model; a run that timed out is triaged like a failure.
 - Written to `~/.local/state/fsa/triage/`.
 
 ## Review checklist

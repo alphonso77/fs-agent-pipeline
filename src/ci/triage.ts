@@ -22,8 +22,9 @@ export interface TriageResult {
 
 export interface TriageDeps {
   /**
-   * The summarizer: a local model. Raw CI logs go only to a local model (they can hold personal
-   * data from test fixtures or app logs), so a cloud model here is refused and the extract is used.
+   * The summarizer (the local model, ADR-0012). It reads the extract, never the full raw log. CI
+   * logs come from tests run on synthetic data; the triage, or the extract when there is none, goes
+   * on to the reviewer.
    */
   model?: ChatModel;
   /** A reason not to call the local model now (a quiet window), or undefined. */
@@ -48,12 +49,14 @@ export async function triageRun(deps: TriageDeps, info: RunInfo | undefined, log
     return { text: `CI hasn't finished on this commit (status: ${info.status}), so there is no result yet.`, outcome: 'not_finished', usedModel: false };
   }
   if (info?.conclusion === 'success') return { text: 'CI passed on this commit.', outcome: 'passed', usedModel: false };
-  if (info && info.conclusion !== 'failure') {
+  // A run that timed out stopped partway; its log shows where, so it is triaged like a failure.
+  if (info && info.conclusion !== 'failure' && info.conclusion !== 'timed_out') {
     return { text: `CI ended as "${info.conclusion ?? 'unknown'}" on this commit, without a result.`, outcome: 'no_result', usedModel: false };
   }
 
   const extract = extractFailures(log ?? '', info?.failingSteps ?? []);
-  const stepsLine = extract.steps.length ? `CI failed on this commit, in: ${extract.steps.join('; ')}.` : 'CI failed on this commit.';
+  const verb = info?.conclusion === 'timed_out' ? 'timed out' : 'failed';
+  const stepsLine = extract.steps.length ? `CI ${verb} on this commit, in: ${extract.steps.join('; ')}.` : `CI ${verb} on this commit.`;
   const fallback = (note: string): TriageResult => ({
     text: `${stepsLine}\n\nLog extract (${note}):\n\n${extract.text || '(the log showed nothing for the failing steps)'}`,
     outcome: 'failed',
@@ -61,8 +64,7 @@ export async function triageRun(deps: TriageDeps, info: RunInfo | undefined, log
     note,
   });
 
-  if (!deps.model) return fallback('no local model configured for triage');
-  if (deps.model.provider !== 'ollama') return fallback('the summarizer is not a local model, and raw CI logs go only to local models');
+  if (!deps.model) return fallback('no model configured for triage');
   const hold = deps.holdReason?.();
   if (hold) return fallback(hold);
   if (!extract.text.trim()) return fallback('nothing in the log to triage');

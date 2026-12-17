@@ -31,7 +31,7 @@ export async function runInfo(gh: GhRunner, repo: string, runId: string): Promis
   const run = JSON.parse(await gh(['run', 'view', runId, '--json', 'status,conclusion,jobs'], repo)) as GhRun;
   const jobs = run.jobs ?? [];
   const failingSteps = jobs.flatMap((j) =>
-    (j.steps ?? []).filter((s) => s.conclusion === 'failure').map((s) => (jobs.length > 1 ? `${j.name} / ${s.name}` : s.name)),
+    (j.steps ?? []).filter((s) => s.conclusion === 'failure' || s.conclusion === 'timed_out').map((s) => (jobs.length > 1 ? `${j.name} / ${s.name}` : s.name)),
   );
   return { status: run.status, conclusion: run.conclusion, failingSteps };
 }
@@ -49,7 +49,9 @@ export async function triageCi(
   let log: string | undefined;
   if (source.runId) {
     info = await runInfo(gh, source.repo, source.runId);
-    if (info.status === 'completed' && info.conclusion === 'failure') log = await gh(['run', 'view', source.runId, '--log-failed'], source.repo);
+    if (info.status === 'completed' && (info.conclusion === 'failure' || info.conclusion === 'timed_out')) {
+      log = await gh(['run', 'view', source.runId, '--log-failed'], source.repo);
+    }
   } else if (source.logFile) {
     log = await readFile(source.logFile, 'utf8');
   } else {

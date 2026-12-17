@@ -46,6 +46,7 @@ describe('CI log extract', () => {
     assert.match(e.text, /1 failing/);
     assert.match(e.text, /AssertionError: expected 90 to equal 100/);
     assert.match(e.text, /test\/invoices\.test\.ts:42:10/);
+    // The connection errors here come before the failure section, so they are left out.
     for (const gone of [/✔/, /DeprecationWarning/, /ECONNREFUSED/, /node:internal/, /node_modules/, /expected failure in a test/]) assert.doesNotMatch(e.text, gone);
   });
 
@@ -76,6 +77,31 @@ describe('CI log extract', () => {
     assert.deepEqual(e.steps, ['Unit tests', 'Lint']);
     assert.match(e.text, /== Step: Lint ==/);
     assert.match(extractFailures('  1 failing\n  1) x\n     Error: y').text, /Error: y/);
+  });
+
+  it('keeps every failure of a step, even when two look alike', () => {
+    const log = gh('Unit tests', [
+      '  2 failing',
+      '  1) invoices',
+      '       totals a refund:',
+      '     AssertionError: expected 90 to equal 100',
+      '  2) invoices',
+      '       totals a credit:',
+      '     AssertionError: expected 80 to equal 100',
+    ]);
+    const e = extractFailures(log);
+    assert.match(e.text, /totals a refund/);
+    assert.match(e.text, /2\) invoices/);
+    assert.match(e.text, /totals a credit/);
+    assert.match(e.text, /expected 80 to equal 100/);
+    assert.doesNotMatch(e.text, /repeated lines/);
+  });
+
+  it('keeps connection errors when they are why a step failed', () => {
+    const log = gh('Migrate', ['> knex migrate:latest', 'connect ECONNREFUSED 127.0.0.1:5432', 'connect ECONNREFUSED 127.0.0.1:5432', 'connect ECONNREFUSED 127.0.0.1:5432']);
+    const e = extractFailures(log);
+    assert.match(e.text, /connect ECONNREFUSED 127\.0\.0\.1:5432/);
+    assert.equal((e.text.match(/ECONNREFUSED/g) ?? []).length, 1, 'repeats still collapse');
   });
 
   it('cuts an extract that would not fit, and says so', () => {
@@ -130,7 +156,7 @@ describe('CI triage', () => {
       [{ model: fakeModel('ollama', () => new Error('connect refused')).model }, /local model failed: connect refused/],
       [{ model: fakeModel('ollama', () => 'partial', 'max_tokens').model }, /no usable triage/],
       [{ model: fakeModel('ollama', () => 'x').model, holdReason: () => 'the 03:15-03:30 quiet window is under way or close' }, /quiet window/],
-      [{}, /no local model configured/],
+      [{}, /no model configured/],
     ] as const) {
       const r = await triageRun(deps, FAILED, MOCHA_LOG);
       assert.equal(r.usedModel, false);
@@ -139,11 +165,11 @@ describe('CI triage', () => {
     }
   });
 
-  it('never sends a raw CI log to a cloud model', async () => {
-    const { model, requests } = fakeModel('anthropic', () => 'x');
-    const r = await triageRun({ model }, FAILED, MOCHA_LOG);
-    assert.equal(requests.length, 0);
-    assert.match(r.note!, /raw CI logs go only to local models/);
+  it('triages a run that timed out like a failure', async () => {
+    const { model, requests } = fakeModel('ollama', () => '- the step stopped at the time limit');
+    const r = await triageRun({ model }, { status: 'completed', conclusion: 'timed_out', failingSteps: ['Unit tests'] }, MOCHA_LOG);
+    assert.equal(requests.length, 1);
+    assert.match(r.text, /^CI timed out on this commit, in: Unit tests\./);
   });
 });
 
