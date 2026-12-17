@@ -225,3 +225,27 @@ describe('a reviewer with full context', () => {
     assert.doesNotMatch(out.note!, /not given tools/);
   });
 });
+
+describe('building full context', () => {
+  it('includes changed files at the commit, skips deleted and binary ones, and pins the tools', async () => {
+    const { buildFullContext } = await import('../src/review/context.js');
+    const files: Record<string, string> = { 'src/a.ts': 'A', 'img.png': 'x\0y' };
+    const calls: string[][] = [];
+    const git = async (args: string[]) => {
+      calls.push(args);
+      const path = args[1]!.split(':')[1]!;
+      if (!(path in files)) throw new Error('missing');
+      return files[path]!;
+    };
+    const diff = [
+      'diff --git a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1 +1 @@', '-x', '+A',
+      'diff --git a/gone.ts b/gone.ts', 'deleted file mode 100644', '--- a/gone.ts', '+++ /dev/null', '@@ -1 +0,0 @@', '-x',
+      'diff --git a/img.png b/img.png', 'Binary files a/img.png and b/img.png differ',
+    ].join('\n');
+    const full = await buildFullContext(git, 'abc1234', diff, 'CI passed');
+    assert.deepEqual(full.files, [{ path: 'src/a.ts', content: 'A' }]);
+    assert.equal(full.ci, 'CI passed');
+    assert.deepEqual(full.tools.map((t) => t.name), ['read_file', 'search_code', 'list_files']);
+    assert.ok(calls.every((c) => c[1]!.startsWith('abc1234:')));
+  });
+});

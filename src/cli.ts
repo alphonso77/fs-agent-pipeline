@@ -23,7 +23,7 @@ Commands:
   install         Create this machine's settings file from a template
   doctor          Check this machine is ready for its profile
   run <graph>     Run a pipeline graph (lists the graphs when none is named)
-                  run review [--repo <dir>] [--base <ref> | --diff <file>] [--story <file>] [--label <name>]
+                  run review [--repo <dir>] [--base <ref> | --diff <file> --head <ref>] [--story <file>] [--ci <file>] [--label <name>]
                   run benchmark --cases <file> --setups <file> --label <name> [--repo <dir>] [--only <setup>]
                   run coding-benchmark --cases <file> --setups <file> --label <name> --grader <command> [--repo <dir>]
   checklist       List the review rules a change touches, from the repo's agents/checklist.json
