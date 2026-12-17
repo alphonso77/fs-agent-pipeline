@@ -7,7 +7,7 @@ import { z } from 'zod';
  * the work could finish, and if so restores the resident model and waits until the window ends.
  */
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'a time as HH:MM (24-hour)');
-export const quietWindowSchema = z.strictObject({ start: hhmm, end: hhmm });
+export const quietWindowSchema = z.strictObject({ start: hhmm, end: hhmm }).refine((w) => w.start !== w.end, 'a window needs different start and end times');
 export type QuietWindow = z.infer<typeof quietWindowSchema>;
 
 const toMinutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
@@ -45,7 +45,11 @@ const MINUTE = 60_000;
  */
 export function quietBlock(now: number, windows: QuietWindow[], timeZone: string, lookaheadMs: number): QuietBlock | null {
   if (!windows.length) return null;
-  for (let t = now; t <= now + lookaheadMs; t += MINUTE) {
+  // Every minute from now, and the moment the work would end (which may fall between two).
+  const times: number[] = [];
+  for (let t = now; t < now + lookaheadMs; t += MINUTE) times.push(t);
+  times.push(now + lookaheadMs);
+  for (const t of times) {
     const w = windowAt(t, windows, timeZone);
     if (!w) continue;
     let end = t;

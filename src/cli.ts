@@ -96,7 +96,7 @@ export async function main(argv: string[], print: (line: string) => void = conso
       case 'run': {
         const { settings } = await loadSettings(loc, process.env);
         const ctx = { settings, configDir: loc.dir, print };
-        if (!rest[0] || !(rest[0] in GRAPHS)) return await run(rest[0], [...rest.slice(1), ...graphArgs], ctx, GRAPHS);
+        if (!rest[0] || !Object.hasOwn(GRAPHS, rest[0])) return await run(rest[0], [...rest.slice(1), ...graphArgs], ctx, GRAPHS);
         // A graph run keeps the resident local model in place however it ends (killed included).
         const restore = await residentRestorer(settings, loc.dir);
         return await withGuard({ stateDir: stateDir(settings), pid: process.pid, restore, pidAlive: realPidAlive, print }, () =>

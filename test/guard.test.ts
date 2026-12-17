@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { describe, it } from 'node:test';
 
 import { DEFAULT_MODELS_CONFIG, mergeModelsConfig, parseModelsConfig } from '../src/models/config.js';
-import { LOCK_FILE, startGuard, type GuardDeps } from '../src/models/guard.js';
+import { LOCK_DIR, startGuard, withGuard, type GuardDeps, type GuardFs } from '../src/models/guard.js';
 import { restoreResident } from '../src/models/ollama.js';
 import { minutesInZone, quietBlock, waitForQuiet, windowAt } from '../src/models/quiet.js';
 
@@ -108,71 +108,106 @@ describe('restoring the resident model', () => {
 });
 
 describe('the run guard', () => {
-  function deps(over: Partial<GuardDeps> & { lock?: string } = {}) {
-    const files = new Map<string, string>();
-    if (over.lock !== undefined) files.set(`/state/${LOCK_FILE}`, over.lock);
+  const DIR = `/state/${LOCK_DIR}`;
+  function setup(over: Partial<GuardDeps> & { locks?: Record<string, string>; alive?: number[] } = {}) {
+    const files = new Map<string, string>(Object.entries(over.locks ?? {}).map(([pid, t]) => [`${DIR}/${pid}`, t]));
     let restores = 0;
     const lines: string[] = [];
-    const d: GuardDeps = {
-      stateDir: '/state',
-      pid: 100,
-      restore: async () => {
-        restores += 1;
-        return { unloaded: ['glm-4.7-flash'], loaded: true };
-      },
-      pidAlive: () => false,
-      print: (l) => lines.push(l),
-      readFile: async (p) => {
+    const fs: GuardFs = {
+      mkdir: async () => {},
+      list: async (dir) => [...files.keys()].filter((k) => k.startsWith(`${dir}/`)).map((k) => k.slice(dir.length + 1)),
+      read: async (p) => {
         if (!files.has(p)) throw new Error('ENOENT');
         return files.get(p)!;
       },
-      writeFile: async (p, t) => {
+      write: async (p, t) => {
         files.set(p, t);
       },
       rm: async (p) => {
         files.delete(p);
       },
+    };
+    const d: GuardDeps = {
+      stateDir: '/state',
+      pid: 100,
+      now: () => 1_000_000_000,
+      restore: async () => {
+        restores += 1;
+        return { unloaded: ['glm-4.7-flash'], loaded: true };
+      },
+      pidAlive: (pid) => (over.alive ?? []).includes(pid),
+      print: (l) => lines.push(l),
+      fs,
       ...over,
     };
     return { d, files, lines, restores: () => restores };
   }
 
-  it('restores leftovers at start when no live run holds the lock, and releases the lock', async () => {
-    const t = deps({ lock: '55' });
+  it('alone: restores leftovers at start and the resident model at the end, then unregisters', async () => {
+    const t = setup({ locks: { '55': '999999999' } }); // a dead run's lock
     const g = await startGuard(t.d);
-    assert.equal(g.owner, true);
     assert.equal(t.restores(), 1);
     assert.match(t.lines[0]!, /left loaded by an earlier run/);
-    assert.equal(t.files.get(`/state/${LOCK_FILE}`), '100');
-    await g.release();
-    assert.equal(t.files.has(`/state/${LOCK_FILE}`), false);
-  });
-
-  it('leaves the models alone while another live run holds the lock', async () => {
-    const t = deps({ lock: '55', pidAlive: (pid) => pid === 55 });
-    const g = await startGuard(t.d);
-    assert.equal(g.owner, false);
-    assert.equal(t.restores(), 0);
-    await g.release();
-    assert.equal(t.files.get(`/state/${LOCK_FILE}`), '55', "another run's lock is never removed");
-  });
-
-  it('a stop restores the resident model and releases the lock', async () => {
-    const t = deps();
-    const g = await startGuard(t.d);
-    await g.stop('SIGTERM');
+    assert.equal(t.files.has(`${DIR}/55`), false, "a dead run's lock is cleared");
+    assert.equal(t.files.has(`${DIR}/100`), true);
+    await g.end();
     assert.equal(t.restores(), 2);
-    assert.match(t.lines.at(-1)!, /Stopping \(SIGTERM\)/);
-    assert.equal(t.files.has(`/state/${LOCK_FILE}`), false);
+    assert.equal(t.files.has(`${DIR}/100`), false);
+  });
+
+  it('with another live run: never restores (it may be using its own model), at start, end or stop', async () => {
+    const t = setup({ locks: { '55': '999999999' }, alive: [55] });
+    const g = await startGuard(t.d);
+    await g.end('SIGINT');
+    assert.equal(t.restores(), 0);
+    assert.equal(t.files.has(`${DIR}/55`), true, "another run's lock is never removed");
+    assert.equal(t.files.has(`${DIR}/100`), false);
+  });
+
+  it('the run that ends last restores, whichever started first', async () => {
+    const t = setup({ alive: [100, 200] });
+    const a = await startGuard(t.d); // pid 100, alone at start
+    const b = await startGuard({ ...t.d, pid: 200 });
+    const afterStarts = t.restores();
+    await a.end();
+    assert.equal(t.restores(), afterStarts, 'the first to end leaves the other run alone');
+    await b.end();
+    assert.equal(t.restores(), afterStarts + 1);
+  });
+
+  it("treats a lock older than a day as stale, even if its pid was reused", async () => {
+    const t = setup({ locks: { '55': '0' }, alive: [55] });
+    await startGuard(t.d);
+    assert.equal(t.restores(), 1);
+  });
+
+  it('a normal end under withGuard restores the resident model (graphs without a registry)', async () => {
+    const t = setup();
+    const out = await withGuard(t.d, async () => 7);
+    assert.equal(out, 7);
+    assert.equal(t.restores(), 2);
   });
 
   it('stays quiet on a machine without Ollama', async () => {
-    const t = deps({
+    const t = setup({
       restore: async () => {
         throw new TypeError('fetch failed');
       },
     });
-    await startGuard(t.d);
+    const g = await startGuard(t.d);
+    await g.end();
     assert.deepEqual(t.lines, []);
+  });
+});
+
+describe('quiet window edge cases', () => {
+  it('checks the moment the work would end, not only whole minutes', () => {
+    // 02:14:30 plus 45 s ends at 02:15:15, inside 02:15-02:30.
+    const now = Date.parse('2026-12-17T02:14:30-05:00');
+    assert.ok(quietBlock(now, WINDOWS, NY, 45_000));
+  });
+
+  it('refuses a window whose start equals its end', () => {
+    assert.throws(() => parseModelsConfig(mergeModelsConfig(DEFAULT_MODELS_CONFIG, { local: { quietWindows: [{ start: '00:00', end: '00:00' }] } })));
   });
 });
