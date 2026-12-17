@@ -135,14 +135,14 @@ describe('review fixes: budgets under pressure', () => {
 
   it('checks the forced-answer call against the run cap before sending it', async () => {
     const cfg = config({
-      roles: { reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } },
+      roles: { summarizer: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } },
       budget: { perRunTokens: 9000 },
     });
     const { fetchFn, calls } = fakeOllama([
       () => json({ message: { content: '', thinking: 'x'.repeat(30_000) }, done_reason: 'length', prompt_eval_count: 10, eval_count: 6144 }),
     ]);
     const { reg } = registry(cfg, { fetchFn });
-    await assert.rejects(reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 100_000 }), BudgetExceededError);
+    await assert.rejects(reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 100_000 }), BudgetExceededError);
     assert.equal(calls.length, 1);
   });
 });
@@ -151,7 +151,7 @@ describe('review fixes: one deadline per local call', () => {
   it('turns an attempt that runs out of time into a timeout error, without retrying', async () => {
     const { fetchFn, calls } = fakeOllama([() => { throw new DOMException('timed out', 'TimeoutError'); }]);
     const { reg } = registry(config(), { fetchFn });
-    await assert.rejects(reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), LocalCallTimeoutError);
+    await assert.rejects(reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), LocalCallTimeoutError);
     assert.equal(calls.length, 1);
   });
 
@@ -159,14 +159,14 @@ describe('review fixes: one deadline per local call', () => {
     let t = 0;
     const { fetchFn, calls } = fakeOllama(Array.from({ length: 4 }, () => () => { t += 400_000; throw new TypeError('fetch failed'); }));
     const { reg } = registry(config(), { fetchFn, now: () => t });
-    await assert.rejects(reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), /fetch failed|did not finish/);
+    await assert.rejects(reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), /fetch failed|did not finish/);
     assert.equal(calls.length, 2); // 400 s, then 800 s: past the 600 s deadline, so no third try
   });
 
   it('does not retry a reply that is not JSON', async () => {
     const { fetchFn, calls } = fakeOllama([() => new Response('not json', { status: 200 })]);
     const { reg } = registry(config(), { fetchFn });
-    await assert.rejects(reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), SyntaxError);
+    await assert.rejects(reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), SyntaxError);
     assert.equal(calls.length, 1);
   });
 });
@@ -179,7 +179,7 @@ describe('review fixes: other gaps', () => {
       () => new Response('{}'),
     ]);
     const { reg } = registry(config(), { fetchFn });
-    await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
+    await reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
     assert.deepEqual(await reg.finish(), { reloaded: true });
     assert.equal(calls[2]!.path, '/api/generate');
   });
@@ -204,12 +204,15 @@ describe('review fixes: other gaps', () => {
 });
 
 describe('model config', () => {
-  it('builds from the defaults with a $100 monthly cap and no independent reviewer yet', () => {
+  it('builds from the defaults with a $100 monthly cap and no local reviewer', () => {
     const cfg = config();
     assert.equal(cfg.budget.monthlyUsd, 100);
     assert.equal(cfg.roles.judge?.provider, 'anthropic');
-    assert.equal(cfg.roles.reviewer_rules?.provider, 'ollama');
+    // ADR-0012: one Claude correctness reviewer; the local model does text work only.
+    assert.equal(cfg.roles.reviewer_correctness?.provider, 'anthropic');
+    assert.equal(cfg.roles.reviewer_rules, undefined);
     assert.equal(cfg.roles.reviewer_independent, undefined);
+    assert.equal(cfg.roles.summarizer?.provider, 'ollama');
   });
 
   it('lets an override replace one role and keep the rest', () => {
@@ -245,7 +248,7 @@ describe('switching a role between providers by config', () => {
   it('uses the backend the config names', () => {
     const { reg } = registry(config());
     assert.equal(reg.chat('judge').provider, 'anthropic');
-    assert.equal(reg.chat('reviewer_rules').provider, 'ollama');
+    assert.equal(reg.chat('summarizer').provider, 'ollama');
     const { reg: swapped } = registry(config({ roles: { judge: { provider: 'ollama', model: 'qwen3.6:35b-a3b' } } }));
     assert.equal(swapped.chat('judge').provider, 'ollama');
   });
@@ -314,7 +317,7 @@ describe('Ollama provider', () => {
   it('answers with thinking off when the role says so', async () => {
     const { fetchFn, calls } = fakeOllama([() => answer('looks fine')]);
     const { reg } = registry(config(), { fetchFn });
-    const r = await reg.chat('reviewer_rules').chat({ system: 'rules', messages: [{ role: 'user', content: 'diff' }], maxTokens: 1000 });
+    const r = await reg.chat('summarizer').chat({ system: 'rules', messages: [{ role: 'user', content: 'diff' }], maxTokens: 1000 });
     assert.equal(r.text, 'looks fine');
     assert.equal(r.costUsd, 0);
     assert.equal(calls[0]!.body.think, false);
@@ -322,13 +325,13 @@ describe('Ollama provider', () => {
   });
 
   it('forces an answer when thinking hits its cap', async () => {
-    const cfg = config({ roles: { reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } } });
+    const cfg = config({ roles: { summarizer: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } } });
     const { fetchFn, calls } = fakeOllama([
       () => json({ message: { content: '', thinking: 'step 1, step 2' }, done_reason: 'length', prompt_eval_count: 100, eval_count: 6144 }),
       () => answer('final finding'),
     ]);
     const { reg } = registry(cfg, { fetchFn });
-    const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 100_000 });
+    const r = await reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 100_000 });
     assert.equal(r.finish, 'forced_answer');
     assert.equal(r.text, 'final finding');
     assert.deepEqual(calls[0]!.body.options, { num_predict: 4096 + 4096, num_ctx: 32_768 }, 'thinking cap plus the answer cap');
@@ -340,13 +343,13 @@ describe('Ollama provider', () => {
   });
 
   it('forces an answer when the cap cuts off an answer already started', async () => {
-    const cfg = config({ roles: { reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } } });
+    const cfg = config({ roles: { summarizer: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } } });
     const { fetchFn, calls } = fakeOllama([
       () => json({ message: { content: '{"findings":[{"file":"a', thinking: 'long reasoning' }, done_reason: 'length', prompt_eval_count: 100, eval_count: 8192 }),
       () => answer('{"findings":[]}'),
     ]);
     const { reg } = registry(cfg, { fetchFn });
-    const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 4096 });
+    const r = await reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 4096 });
     assert.equal(calls.length, 2);
     assert.equal(r.finish, 'forced_answer');
     assert.equal(r.text, '{"findings":[]}');
@@ -354,21 +357,21 @@ describe('Ollama provider', () => {
   });
 
   it('reports a forced answer that is itself cut off as max_tokens', async () => {
-    const cfg = config({ roles: { reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } } });
+    const cfg = config({ roles: { summarizer: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } } });
     const { fetchFn } = fakeOllama([
       () => json({ message: { content: '', thinking: 'x' }, done_reason: 'length', prompt_eval_count: 100, eval_count: 8192 }),
       () => answer('{"findings":[{"file":"a', { done_reason: 'length' }),
     ]);
     const { reg } = registry(cfg, { fetchFn });
-    const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 4096 });
+    const r = await reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 4096 });
     assert.equal(r.finish, 'max_tokens');
   });
 
   it('answers in one call when thinking finishes within the cap', async () => {
-    const cfg = config({ roles: { reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } } });
+    const cfg = config({ roles: { summarizer: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: true } } });
     const { fetchFn, calls } = fakeOllama([() => answer('{"findings":[]}', { message: { content: '{"findings":[]}', thinking: 'short' } })]);
     const { reg } = registry(cfg, { fetchFn });
-    const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 4096 });
+    const r = await reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'diff' }], maxTokens: 4096 });
     assert.equal(calls.length, 1);
     assert.equal(r.finish, 'complete');
   });
@@ -380,7 +383,7 @@ describe('Ollama provider', () => {
       () => answer('ok after swap'),
     ]);
     const { reg } = registry(config(), { fetchFn });
-    const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
+    const r = await reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
     assert.equal(r.text, 'ok after swap');
     assert.equal(calls.length, 3);
   });
@@ -388,12 +391,12 @@ describe('Ollama provider', () => {
   it('does not retry a 4xx such as an unknown model, and gives up after the retry limit', async () => {
     const notFound = fakeOllama([() => json({ error: 'model not found' }, 404)]);
     const r1 = registry(config(), { fetchFn: notFound.fetchFn }).reg;
-    await assert.rejects(r1.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), /HTTP 404/);
+    await assert.rejects(r1.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), /HTTP 404/);
     assert.equal(notFound.calls.length, 1);
 
     const down = fakeOllama(Array.from({ length: 4 }, () => () => json({}, 500)));
     const r2 = registry(config(), { fetchFn: down.fetchFn }).reg;
-    await assert.rejects(r2.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), /HTTP 500/);
+    await assert.rejects(r2.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), /HTTP 500/);
     assert.equal(down.calls.length, 4); // the first try plus 3 retries
   });
 
@@ -401,7 +404,7 @@ describe('Ollama provider', () => {
     const cfg = config({ local: { maxCallsPerRun: 1 } });
     const { fetchFn } = fakeOllama([() => answer('one')]);
     const { reg } = registry(cfg, { fetchFn });
-    const m = reg.chat('reviewer_rules');
+    const m = reg.chat('summarizer');
     await m.chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
     await assert.rejects(m.chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), BudgetExceededError);
   });
@@ -493,8 +496,8 @@ describe('structured output (FS-524)', () => {
       () => json({ message: { content: 'plain' }, done_reason: 'stop' }),
     ]);
     const { reg } = registry(config(), { fetchFn });
-    await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100, jsonSchema: schema });
-    await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
+    await reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100, jsonSchema: schema });
+    await reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
     assert.deepEqual(calls[0]!.body.format, schema);
     assert.equal(calls[1]!.body.format, undefined);
   });
@@ -510,9 +513,9 @@ describe('the local context window (FS-524 pre-review)', () => {
   it('asks Ollama for the configured window, and refuses input that would not fit instead of letting it be cut', async () => {
     const { fetchFn, calls } = fakeOllama([() => json({ message: { content: 'ok' }, done_reason: 'stop' })]);
     const { reg } = registry(config({ local: { contextTokens: 1000 } }), { fetchFn });
-    await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'short' }], maxTokens: 100 });
+    await reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'short' }], maxTokens: 100 });
     assert.equal((calls[0]!.body.options as { num_ctx: number }).num_ctx, 1000);
-    await assert.rejects(reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x'.repeat(3000) }], maxTokens: 100 }), /doesn't fit the local context window/);
+    await assert.rejects(reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x'.repeat(3000) }], maxTokens: 100 }), /doesn't fit the local context window/);
     assert.equal(calls.length, 1);
   });
 });
@@ -527,7 +530,7 @@ describe('streamed Ollama answers (FS-525 benchmark fix)', () => {
     const body = lines.map((l) => JSON.stringify(l)).join('\n') + '\n';
     const { fetchFn, calls } = fakeOllama([() => new Response(body)]);
     const { reg } = registry(config(), { fetchFn });
-    const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
+    const r = await reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
     assert.equal(calls[0]!.body.stream, true);
     assert.equal(r.text, '{"findings":[]}');
     assert.deepEqual(r.usage, { inputTokens: 900, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0 });
@@ -537,7 +540,7 @@ describe('streamed Ollama answers (FS-525 benchmark fix)', () => {
     const cut = JSON.stringify({ message: { content: 'partial' }, done: false }) + '\n';
     const { fetchFn, calls } = fakeOllama([() => new Response(cut), () => json({ message: { content: 'ok' }, done_reason: 'stop' })]);
     const { reg } = registry(config(), { fetchFn });
-    const r = await reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
+    const r = await reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 });
     assert.equal(r.text, 'ok');
     assert.equal(calls.length, 2);
   });
@@ -545,6 +548,6 @@ describe('streamed Ollama answers (FS-525 benchmark fix)', () => {
   it('turns an error line in the stream into a server error', async () => {
     const { fetchFn } = fakeOllama(Array.from({ length: 4 }, () => () => new Response(JSON.stringify({ error: 'model failed to load' }) + '\n')));
     const { reg } = registry(config(), { fetchFn });
-    await assert.rejects(reg.chat('reviewer_rules').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), /model failed to load/);
+    await assert.rejects(reg.chat('summarizer').chat({ messages: [{ role: 'user', content: 'x' }], maxTokens: 100 }), /model failed to load/);
   });
 });

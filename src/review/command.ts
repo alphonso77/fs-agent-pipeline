@@ -9,7 +9,9 @@ import { CHECKLIST_FILE, loadChecklist, matchRules, type RuleMatch } from '../ch
 import { assertSafeRef, realChecklistDeps } from '../commands/checklist.js';
 import type { GraphContext, GraphEntry } from '../commands/run.js';
 import { createRegistry, stateDir } from '../models/index.js';
+import { buildFullContext } from './context.js';
 import { runReview, type ReviewResult } from './graph.js';
+import { realGit } from './repo-tools.js';
 
 const exec = promisify(execFile);
 
@@ -67,8 +69,10 @@ async function runReviewCommand(args: string[], ctx: GraphContext): Promise<numb
       story: { type: 'string' },
       label: { type: 'string' },
       diff: { type: 'string' },
-      /** With --diff: the ref holding the code after the change, for the judge to read. */
+      /** With --diff: the ref holding the code after the change, for the reviewer and judge to read. */
       head: { type: 'string' },
+      /** A file holding the CI result for the change (e.g. a failing step and its log), for the reviewer. */
+      ci: { type: 'string' },
     },
   });
   const repo = values.repo ?? process.cwd();
@@ -94,7 +98,22 @@ async function runReviewCommand(args: string[], ctx: GraphContext): Promise<numb
   const head = values.diff ? values.head : 'HEAD';
   if (head) assertSafeRef(head);
   if (values.diff && !head) ctx.print('note: no --head given, so the judge sees the diff without the full files.');
-  const result = await runReview({ registry, readFile: async (p) => (head ? fileAt(repo, head, p) : null) }, { diff: diffText, story, checklist });
+  // The correctness reviewer gets the full context (ADR-0012) when the code after the change is in
+  // the repository: the changed files and read-only tools, pinned to that commit, and the CI result.
+  const ci = values.ci ? await readFile(values.ci, 'utf8') : undefined;
+  let full;
+  if (head) {
+    const git = realGit(repo);
+    const commit = (await git(['rev-parse', '--verify', '--end-of-options', `${head}^{commit}`])).trim();
+    full = await buildFullContext(git, commit, diffText, ci);
+    if (!values.diff && (await git(['status', '--porcelain', '--untracked-files=no'])).trim()) {
+      ctx.print('note: the working tree has uncommitted changes; the reviewer reads files as committed at HEAD.');
+    }
+  }
+  const result = await runReview(
+    { registry, readFile: async (p) => (head ? fileAt(repo, head, p) : null) },
+    { diff: diffText, story, checklist, ...(full ? { full } : {}) },
+  );
 
   const label = (values.label ?? 'review').replace(/[^A-Za-z0-9._-]+/g, '-');
   const dir = join(stateDir(ctx.settings), 'reviews');
@@ -111,6 +130,6 @@ async function runReviewCommand(args: string[], ctx: GraphContext): Promise<numb
 }
 
 export const REVIEW_GRAPH: GraphEntry = {
-  description: 'Shadow review of a change: three reviewers, a judge, a verdict rule; writes the result to a file',
+  description: 'Shadow review of a change: a correctness reviewer with full context, a judge, a verdict rule; writes the result to a file',
   run: runReviewCommand,
 };

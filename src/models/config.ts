@@ -91,15 +91,16 @@ export const modelsConfigSchema = z.strictObject({
 export type ModelsConfig = z.infer<typeof modelsConfigSchema>;
 
 /**
- * Built-in defaults. Claude roles use the current Opus; the rules reviewer and the summarizer use
- * the resident local model. The independent reviewer has no model until one is chosen by benchmark.
+ * Built-in defaults (ADR-0012 in the Fratelli repo): Claude roles use the current Opus, and one
+ * correctness reviewer with full context does the reviewing. The rules and independent reviewers
+ * have no model, so the graph skips them; setting one in models.json turns it back on. The local
+ * model does text work only (the summarizer).
  */
 export const DEFAULT_MODELS_CONFIG: z.input<typeof modelsConfigSchema> = {
   roles: {
     planner: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'high' },
     architect: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'high' },
     reviewer_correctness: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'high' },
-    reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: false },
     judge: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'high' },
     qa: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' },
     summarizer: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: false },

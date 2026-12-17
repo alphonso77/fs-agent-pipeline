@@ -114,7 +114,8 @@ function fakeRegistry(cfg: ModelsConfig, answers: (role: ChatRole, req: ChatRequ
 }
 
 const cfg = (override: Record<string, unknown> = {}) => parseModelsConfig(mergeModelsConfig(DEFAULT_MODELS_CONFIG, override));
-const withR3 = cfg({ roles: { reviewer_independent: { provider: 'ollama', model: 'local-coder' } } });
+// The local reviewers are off by default (ADR-0012); these tests turn both on to exercise the graph.
+const withR3 = cfg({ roles: { reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: false }, reviewer_independent: { provider: 'ollama', model: 'local-coder' } } });
 const MATCH: RuleMatch = { id: 'gotcha-45', title: 'Filter by org', ref: 'docs #45', reasons: ['src/a.ts:10 adds a line'] };
 const DIFF = 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -9,1 +9,2 @@\n x\n+y\n';
 
@@ -132,6 +133,22 @@ describe('one reviewer', () => {
     assert.equal(r.status, 'answered');
     assert.equal(r.findings.length, 1);
     assert.match(r.note!, /1 finding\(s\) dropped/);
+  });
+});
+
+describe('the default review lineup (ADR-0012)', () => {
+  it('runs one correctness reviewer and the judge, with no local reviewer', async () => {
+    const { registry, requests } = fakeRegistry(cfg(), (role) =>
+      role === 'judge'
+        ? JSON.stringify({ judgements: [{ index: 0, confirmed: true, severity: 'must_fix', duplicateOf: -1, reason: 'seen' }] })
+        : JSON.stringify({ findings: [finding({ severity: 'must_fix' })] }),
+    );
+    const r = await runReview({ registry, readFile: async () => null }, { diff: DIFF, story: 's', checklist: [MATCH] });
+    assert.deepEqual(
+      requests.map((x) => x.role),
+      ['reviewer_correctness', 'judge'],
+    );
+    assert.equal(r.verdict, 'changes_requested');
   });
 });
 
@@ -170,7 +187,8 @@ describe('the review graph', () => {
   });
 
   it('skips the independent reviewer with no model, and the rules reviewer with no checklist match', async () => {
-    const { registry, requests } = fakeRegistry(cfg(), () => JSON.stringify({ findings: [] }));
+    const rulesOn = cfg({ roles: { reviewer_rules: { provider: 'ollama', model: 'qwen3.6:35b-a3b', think: false } } });
+    const { registry, requests } = fakeRegistry(rulesOn, () => JSON.stringify({ findings: [] }));
     const r = await runReview({ registry, readFile: async () => null }, { diff: DIFF, checklist: [] });
     assert.deepEqual(requests.map((x) => x.role), ['reviewer_correctness']);
     assert.ok(r.notes.some((n) => /independent reviewer: no model configured/.test(n)));

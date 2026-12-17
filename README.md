@@ -6,7 +6,7 @@ A role-specialized, multi-agent pipeline for the software development lifecycle,
 
 ## How it works
 
-- **Roles:** a planner breaks a story into tasks with acceptance criteria; an architect proposes designs for larger stories; coders work in isolated git worktrees; three reviewers from different model families review in parallel; a judge checks every finding against the code; QA writes black-box tests from the acceptance criteria.
+- **Roles:** a planner breaks a story into tasks with acceptance criteria; an architect proposes designs for larger stories; coders work in isolated git worktrees; a correctness reviewer with the full context of the change reviews it; a judge checks every finding against the code; a local model drafts text (summaries, descriptions, log triage); QA writes black-box tests from the acceptance criteria.
 - **Human gates:** a person approves the plan before code is written, and a person merges every pull request. The pipeline never merges or deploys.
 - **Models per role, set in config:** cloud models through an API, local models through Ollama, or a coding agent run headless. Changing a role's model is a config change, not a code change.
 - **Policy as code:** what each role may touch, which areas always go to a human, and which data may reach which model live in a reviewed file in each product repo.
@@ -31,15 +31,16 @@ Settings live in `~/.config/fsa/<profile>.env` (or `FSA_CONFIG_DIR`), never in t
 `fsa run review` reviews a change the way the pipeline will, and writes the result to a file instead of posting it:
 
 ```sh
-node bin/fsa.js run review --repo ../product --label pr-123 [--base origin/main | --diff pr.diff] [--story story.md]
+node bin/fsa.js run review --repo ../product --label pr-123 [--base origin/main | --diff pr.diff --head <ref>] [--story story.md] [--ci ci.txt]
 ```
 
-- **Three reviewers, different lenses:** correctness (a cloud model), the repo's own rules (a local model, given only the checklist rules that match the change), and an independent second correctness pass (a local model, once one is chosen). The local reviewers run one after the other, so the machine swaps models at most once.
+- **One correctness reviewer with full context** (a cloud model): besides the diff it gets the full text of the changed files, the checklist rules that match the change as known traps, the CI result when given (`--ci`), and read-only tools to read and search the repository at the reviewed commit. On a benchmark of past changes with known problems, full context took one cloud model from catching half of them to two thirds.
+- **More reviewers are opt-in:** the rules reviewer and an independent second correctness pass run only when `models.json` gives their roles a model. Local models proved too slow, and their context too small, to review real changes, so by default they review nothing.
 - **Reviewers see the change and the story it implements,** never the author's description.
 - **A judge** (a cloud model) checks every finding against the diff and the full text of the files it names, drops what it can't confirm, sets the final severity and merges duplicates.
 - **The verdict is a rule in code:** a confirmed must-fix or should-fix means changes requested; only nits, or nothing, approves.
 - **No verdict** when the review is incomplete: the correctness reviewer gave no usable answer, no reviewer did, or the judge failed. A failure never reads as "found nothing".
-- **Large diffs run cloud-only:** local reviewers have a 32K-token context window (`local.contextTokens`), so a diff over roughly 75K characters is refused by them, with a note, and only the cloud reviewer and judge see it.
+- **Large diffs:** a local reviewer, if one is configured, has a 32K-token context window (`local.contextTokens`) and refuses a diff that doesn't fit, with a note.
 - The result (verdict, findings, dropped findings, notes, every model call with its cost) goes to `~/.local/state/fsa/reviews/<label>-<time>.md` and `.json`.
 
 ## Review checklist
@@ -64,18 +65,26 @@ node bin/fsa.js checklist verify --repo ../product     # run the checklist's own
 
 ## Models per role
 
-Each role (planner, architect, the three reviewers, judge, QA, summarizer) names a provider and model in config; the coder role names a runner (headless Claude Code or an API agent loop). Built-in defaults live in `src/models/config.ts`; `~/.config/fsa/models.json` overrides any part of them, a role at a time:
+Each role (planner, architect, the reviewers, judge, QA, summarizer) names a provider and model in config; the coder role names a runner (headless Claude Code or an API agent loop). Built-in defaults live in `src/models/config.ts`; `~/.config/fsa/models.json` overrides any part of them, a role at a time:
 
 ```json
 {
-  "roles": { "reviewer_independent": { "provider": "ollama", "model": "some-local-coder", "think": true } },
+  "roles": { "reviewer_independent": { "provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "high" } },
   "budget": { "monthlyUsd": 100 }
 }
 ```
 
 - **Claude** goes through the official Anthropic SDK, with an `effort` per role and server-side fallback if a model declines a request. Each call reserves its worst-case cost first, so calls running in parallel can't pass the monthly cap together; the real cost, priced per model attempt, is recorded after.
-- **Local models** go through Ollama on loopback. Thinking, when on, has a token cap; if the model runs out of thinking room, a second call makes it answer from what it reasoned so far. One time limit covers a call and its retries while a model is being swapped in or out. At the end of a run, the machine's resident model is loaded again if another one replaced it.
+- **Local models** go through Ollama on loopback. Thinking, when on, has a token cap; if the model runs out of thinking room, a second call makes it answer from what it reasoned so far. One time limit covers a call and its retries while a model is being swapped in or out.
 - **Per run:** a cap on tokens across all providers and on the number of local calls.
+- **The resident local model stays in place:** a run that used another local model reloads the resident one however it ends (normally, or stopped by SIGTERM, SIGINT or SIGHUP), unless another run is still going. A run killed outright is cleaned up by the next one, which finds its lock. A model someone loaded by hand is otherwise left alone.
+- **Quiet windows** (`local.quietWindows`, `local.timeZone`): times of day when other jobs need the local model. Local calls, and coding-benchmark cases, that could run into one wait it out with the resident model loaded. None by default.
+
+## Benchmarks
+
+- `fsa run benchmark` replays past changes with known problems through reviewer setups (a reviewer, a model, diff-only or full context) and grades whether their findings cover the known problems, with cost and time per case.
+- `fsa run coding-benchmark` gives a coder setup (headless Claude Code against a local, Anthropic-compatible endpoint) the task of a past change, in a worktree at the commit before it. A grader command you supply applies the result, adds that change's own tests, and runs them with the type check and lint.
+- Both write one line per setup and case to `~/.local/state/fsa/benchmarks/` and resume where a stopped run left off.
 
 ## Development
 
