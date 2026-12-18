@@ -54,6 +54,25 @@ describe('one tool per machine: needs are declared and checked', () => {
     }
   });
 
+  it('only the listed files start outside programs (a tripwire for what the scan cannot see)', async () => {
+    // A new file here must have every command it runs declared in COMMANDS; add it on purpose.
+    const ALLOWED = new Set([
+      'src/benchmark/coding-command.ts',
+      'src/benchmark/command.ts',
+      'src/ci/command.ts',
+      'src/commands/checklist.ts',
+      'src/models/runner.ts',
+      'src/review/command.ts',
+      'src/review/repo-tools.ts',
+    ]);
+    const importers = [];
+    for (const file of await sourceFiles(join(ROOT, 'src'))) {
+      if (/from\s+['"](?:node:)?child_process['"]|require\(\s*['"](?:node:)?child_process['"]/.test(await readFile(file, 'utf8'))) importers.push(relative(ROOT, file));
+    }
+    const unexpected = importers.filter((f) => !ALLOWED.has(f));
+    assert.deepEqual(unexpected, [], `${unexpected.join(', ')} imports node:child_process: declare every command it runs in COMMANDS (src/profiles.ts), then add it to this list.`);
+  });
+
   it('a commands entry names only profiles that exist', () => {
     for (const c of COMMANDS) for (const p of Object.keys(c.profiles)) assert.ok(PROFILES[p], `${c.name} names unknown profile ${p}`);
   });
@@ -79,11 +98,38 @@ describe('the needs scanner', () => {
     assert.match(problems[1]!, /src\/x\.ts:4 runs the command newtool.*fsa doctor/);
   });
 
+  it('reads the other common shapes: bracket, optional and destructured reads; calls over lines, template literals, aliases, constants', () => {
+    const src = [
+      "const a = process.env['BRACKET_KEY'];",
+      'const b = opts.env?.OPTIONAL_KEY;',
+      'const { DESTRUCT_URL, OTHER: o, WITH_DEFAULT = "x" } = settings;',
+      'const { ENV_DIR: dir } = deps.env;',
+      'await execFile(',
+      "  'multiline-tool',",
+      '  args,',
+      ');',
+      'execFile(`template-tool`, []);',
+      'const run = promisify(execFile);',
+      "await run('alias-tool', ['x']);",
+      "const TOOL = 'constant-tool';",
+      'spawn(TOOL, []);',
+      "import { spawn as sp } from 'node:child_process';",
+      "sp('renamed-tool', []);",
+    ].join('\n');
+    const found = scanSource('src/z.ts', src);
+    const names = (kind: string) => found.filter((f) => f.kind === kind).map((f) => f.name);
+    assert.deepEqual(names('setting'), ['BRACKET_KEY', 'OPTIONAL_KEY', 'DESTRUCT_URL', 'OTHER', 'WITH_DEFAULT', 'ENV_DIR']);
+    assert.deepEqual(names('command'), ['multiline-tool', 'template-tool', 'alias-tool', 'constant-tool', 'renamed-tool']);
+    assert.equal(found.find((f) => f.name === 'multiline-tool')!.line, 5, 'line numbers survive calls over several lines');
+  });
+
   it('ignores writes to a child environment, comments, and commands given by the caller', () => {
     const src = [
       'env.ANTHROPIC_BASE_URL = this.opts.baseUrl;',
       'delete env.ANTHROPIC_AUTH_TOKEN;',
       "// settings.IN_A_COMMENT and execFile('commented')",
+      "/* env.BLOCK_COMMENT and spawn('blocked') */",
+      "env['WRITTEN'] = 'x';",
       'await exec(grader, args);',
       'if (env.MODE === "x") run();',
     ].join('\n');

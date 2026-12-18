@@ -2,6 +2,12 @@
  * Finds what source code needs from a machine, without running it: the settings it reads and the
  * outside commands it starts. test/needs.test.ts compares this with the declarations in
  * src/profiles.ts, so a new need without a declaration (and so without a doctor check) fails.
+ *
+ * It reads the common shapes, not every possible one: settings or env read with `.X`, `?.X` or
+ * `['X']`, or destructured; commands named by a string or template literal (across lines) in a call
+ * to exec/execFile/spawn, a promisified or renamed alias of them, or a constant holding the name. A
+ * command built at run time is invisible to it, which is why a test also limits which files may
+ * import node:child_process at all (see test/needs.test.ts).
  */
 
 export interface FoundNeed {
@@ -11,27 +17,55 @@ export interface FoundNeed {
   line: number;
 }
 
-// settings.FOO or settings['FOO']: a read of the merged settings.
-const SETTING_READ = /\bsettings(?:\.|\[['"])([A-Z][A-Z0-9_]*)/g;
-// env.FOO read from the process environment (not a write such as `env.FOO = x` or `delete env.FOO`).
-const ENV_READ = /(?<!delete\s)\benv\.([A-Z][A-Z0-9_]*)\b(?!\s*=(?!=))/g;
-// exec('cmd'…), execFile('cmd'…), spawn('cmd'…), this.spawn('cmd'…): a named outside command.
-const COMMAND_RUN = /\b(?:exec|execFile|execFileSync|spawn|spawnSync|this\.spawn)\(\s*['"]([A-Za-z0-9._-]+)['"]/g;
+const NAME = '([A-Z][A-Z0-9_]*)';
+const SOURCES = '(?:settings|env)';
+// settings.X, settings?.X, settings['X'], env.X, env?.X, env?.["X"] (process.env included).
+const READ = new RegExp(`\\b${SOURCES}(?:\\??\\.|\\??\\.?\\[\\s*['"\`])${NAME}\\b`, 'g');
+// const { A, B: b, C = 'x' } = settings / env / something.env
+const DESTRUCTURED = new RegExp(`\\{([^{}]*)\\}\\s*=\\s*(?:[\\w.]*\\.)?${SOURCES}\\b`, 'g');
+const RUNNERS = ['exec', 'execFile', 'execFileSync', 'execSync', 'spawn', 'spawnSync', 'fork'];
 
-export function scanSource(file: string, text: string): FoundNeed[] {
+/** Blanks comments, keeping offsets (and so line numbers) as they were. */
+function withoutComments(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\/|(?<![:'"`\w])\/\/[^\n]*/g, (m) => m.replace(/[^\n]/g, ' '));
+}
+
+const lineAt = (text: string, index: number) => text.slice(0, index).split('\n').length;
+
+export function scanSource(file: string, raw: string): FoundNeed[] {
+  const text = withoutComments(raw);
   const found: FoundNeed[] = [];
-  const lines = text.split('\n');
-  lines.forEach((line, i) => {
-    if (/^\s*(?:\/\/|\*|\/\*)/.test(line)) return; // comments
-    for (const [re, kind] of [
-      [SETTING_READ, 'setting'],
-      [ENV_READ, 'setting'],
-      [COMMAND_RUN, 'command'],
-    ] as const) {
-      re.lastIndex = 0;
-      for (const m of line.matchAll(re)) found.push({ kind, name: m[1]!, file, line: i + 1 });
+  const add = (kind: FoundNeed['kind'], name: string, index: number) => found.push({ kind, name, file, line: lineAt(text, index) });
+
+  for (const m of text.matchAll(READ)) {
+    const after = text.slice(m.index! + m[0].length);
+    const before = text.slice(Math.max(0, m.index! - 7), m.index!);
+    // A write to a child process's environment (env.X = ..., delete env.X) is not a read.
+    if (/^\s*['"`]?\]?\s*=(?!=)/.test(after) || /delete\s*$/.test(before)) continue;
+    add('setting', m[1]!, m.index!);
+  }
+  for (const m of text.matchAll(DESTRUCTURED)) {
+    for (const part of m[1]!.split(',')) {
+      const key = part.split(/[:=]/)[0]!.trim();
+      if (/^[A-Z][A-Z0-9_]*$/.test(key)) add('setting', key, m.index!);
     }
-  });
+  }
+
+  // Names that run a command: the runners, `this.spawn`, and aliases such as
+  // `const run = promisify(execFile)` or `import { spawn as sp }`.
+  const callers = new Set(RUNNERS);
+  for (const m of text.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*promisify\(\s*(\w+)\s*\)/g)) if (callers.has(m[2]!)) callers.add(m[1]!);
+  for (const m of text.matchAll(/\b(\w+)\s+as\s+(\w+)/g)) if (callers.has(m[1]!)) callers.add(m[2]!);
+  // Constants holding a command name: const TOOL = 'name';
+  const constants = new Map<string, string>();
+  for (const m of text.matchAll(/\bconst\s+(\w+)\s*=\s*(['"`])([A-Za-z0-9._-]+)\2\s*;/g)) constants.set(m[1]!, m[3]!);
+
+  const callerAlt = [...callers].join('|');
+  const call = new RegExp(`(?:\\bthis\\.spawn|(?<![.\\w])(?:${callerAlt}))\\(\\s*(?:(['"\`])([A-Za-z0-9._-]+)\\1|([A-Za-z_]\\w*)\\s*[,)])`, 'g');
+  for (const m of text.matchAll(call)) {
+    const name = m[2] ?? (m[3] ? constants.get(m[3]) : undefined);
+    if (name) add('command', name, m.index!);
+  }
   return found;
 }
 

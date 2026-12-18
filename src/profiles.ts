@@ -26,7 +26,9 @@ export const PROFILES: Record<string, Profile> = {
 /*
  * What the pipeline needs on a machine (CLAUDE.md, "one tool per machine"). Every setting the code
  * reads and every outside command it runs is declared here, and each names the `fsa doctor` check
- * that covers it. test/needs.test.ts scans src/ and fails on anything undeclared or unchecked.
+ * that covers it. test/needs.test.ts scans src/ and fails on anything undeclared or unchecked. The
+ * scan reads the common shapes, not every possible one (src/needs.ts says which), so the same test
+ * also limits which files may import node:child_process.
  */
 
 /** A setting in the profile's settings file. */
