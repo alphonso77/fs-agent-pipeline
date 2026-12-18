@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { describe, it } from 'node:test';
 
 import { type CheckDeps, runChecks } from '../src/checks.js';
-import { scanSource, undeclared } from '../src/needs.js';
+import { scanSource, undeclared, withoutComments } from '../src/needs.js';
 import { COMMANDS, ENV_OVERRIDES, PROFILES, SETTING_KEYS } from '../src/profiles.js';
 
 /*
@@ -121,6 +121,19 @@ describe('the needs scanner', () => {
     assert.deepEqual(names('setting'), ['BRACKET_KEY', 'OPTIONAL_KEY', 'DESTRUCT_URL', 'OTHER', 'WITH_DEFAULT', 'ENV_DIR']);
     assert.deepEqual(names('command'), ['multiline-tool', 'template-tool', 'alias-tool', 'constant-tool', 'renamed-tool']);
     assert.equal(found.find((f) => f.name === 'multiline-tool')!.line, 5, 'line numbers survive calls over several lines');
+  });
+
+  it('a comment marker inside a string does not hide the code after it', () => {
+    const src = [
+      "const globs = ['src/*', 'docs/*.md'];",
+      'const url = "http://example.test/a";',
+      "await execFile('newtool', globs);",
+      'const u = settings.NEW_URL;',
+      '/** a later doc comment */',
+      "const t = `a // b ${'x'}`; spawn('after-template', []);",
+    ].join('\n');
+    assert.deepEqual(scanSource('src/q.ts', src).map((f) => `${f.kind}:${f.name}:${f.line}`), ['setting:NEW_URL:4', 'command:newtool:3', 'command:after-template:6']);
+    assert.equal(withoutComments("a /* x */ b // y\nc 'd // e'"), "a         b     \nc 'd // e'");
   });
 
   it('ignores writes to a child environment, comments, and commands given by the caller', () => {

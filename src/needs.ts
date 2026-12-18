@@ -25,9 +25,35 @@ const READ = new RegExp(`\\b${SOURCES}(?:\\??\\.|\\??\\.?\\[\\s*['"\`])${NAME}\\
 const DESTRUCTURED = new RegExp(`\\{([^{}]*)\\}\\s*=\\s*(?:[\\w.]*\\.)?${SOURCES}\\b`, 'g');
 const RUNNERS = ['exec', 'execFile', 'execFileSync', 'execSync', 'spawn', 'spawnSync', 'fork'];
 
-/** Blanks comments, keeping offsets (and so line numbers) as they were. */
-function withoutComments(text: string): string {
-  return text.replace(/\/\*[\s\S]*?\*\/|(?<![:'"`\w])\/\/[^\n]*/g, (m) => m.replace(/[^\n]/g, ' '));
+/**
+ * Blanks comments, keeping offsets (and so line numbers) as they were. Walks the text with a quote
+ * state, so a comment marker inside a string or template literal ('src/*', "http://x") is left alone.
+ */
+export function withoutComments(text: string): string {
+  const out = text.split('');
+  let quote: string | undefined; // ', " or ` while inside a literal
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote) {
+      if (c === '\\') i++; // skip the escaped character
+      else if (c === quote) quote = undefined;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      quote = c;
+      continue;
+    }
+    if (c === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') out[i++] = ' ';
+      i--;
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      const stop = end === -1 ? text.length : end + 2;
+      for (; i < stop; i++) if (text[i] !== '\n') out[i] = ' ';
+      i--;
+    }
+  }
+  return out.join('');
 }
 
 const lineAt = (text: string, index: number) => text.slice(0, index).split('\n').length;
