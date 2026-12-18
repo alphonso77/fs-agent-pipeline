@@ -28,6 +28,8 @@ const RUNNERS = ['exec', 'execFile', 'execFileSync', 'execSync', 'spawn', 'spawn
 /**
  * Blanks comments, keeping offsets (and so line numbers) as they were. Walks the text with a quote
  * state, so a comment marker inside a string or template literal ('src/*', "http://x") is left alone.
+ * Regex literals aren't tracked: one holding a quote character can flip the quote state (rare, and
+ * mostly a false positive, since the test then reports a need that isn't there).
  */
 export function withoutComments(text: string): string {
   const out = text.split('');
