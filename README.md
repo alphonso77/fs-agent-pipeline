@@ -4,6 +4,18 @@ A role-specialized, multi-agent pipeline for the software development lifecycle,
 
 **Status:** early development. The design is settled; the code is being built in milestones.
 
+## One tool per machine
+
+Every machine that takes part in the pipeline is set up, checked and run with one tool, `fsa`, and a profile for that machine:
+
+- **`fsa install`** sets the machine up: settings, keys, models and services it needs.
+- **`fsa doctor`** checks it, and says what is missing or wrong and how to fix it.
+- **`fsa run`** runs the pipeline's graphs.
+
+**The rule:** anything the pipeline needs on a machine (a setting, a key, a model, a service, a schedule window, a helper on another box) is created by `fsa install` and checked by `fsa doctor`, in the same change that starts needing it. Nothing is set up by hand and remembered. A new machine, or a rebuilt one, is ready when `fsa install` and `fsa doctor` pass.
+
+The idea comes from how successful Node.js teams run their stacks: one command line tool installs a machine, one command tells you what is wrong with it, and the same tool runs the work, so setup knowledge lives in code instead of in people's heads or in notes that go stale.
+
 ## How it works
 
 - **Roles:** a planner breaks a story into tasks with acceptance criteria; an architect proposes designs for larger stories; coders work in isolated git worktrees; a correctness reviewer with the full context of the change reviews it; a judge checks every finding against the code; a local model drafts text (summaries, descriptions, log triage); QA writes black-box tests from the acceptance criteria.
@@ -13,9 +25,7 @@ A role-specialized, multi-agent pipeline for the software development lifecycle,
 - **Checked, not trusted:** only CI's result counts as "tests pass", every review finding is verified, and every model call, tool call and approval is written to a hash-chained audit log.
 - **Budgets:** a monthly spend cap, a token cap per run, and caps on review and QA rounds.
 
-## The `fsa` CLI
-
-`fsa install`, `fsa doctor` and `fsa run` set up, check and run the pipeline on each machine, with a profile per machine.
+## Using `fsa`
 
 ```sh
 npm ci && npm run build
