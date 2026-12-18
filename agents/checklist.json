@@ -1,0 +1,58 @@
+{
+  "base": "origin/main",
+  "rules": [
+    {
+      "id": "machine-need",
+      "title": "A new setting, outside command or service: declare it in src/profiles.ts, and add its fsa doctor check (and fsa install step) in the same change",
+      "ref": "CLAUDE.md, \"One tool per machine\"; test/needs.test.ts",
+      "when": [
+        {
+          "paths": ["src/**"],
+          "addedLine": "\\bsettings(\\.|\\[['\"])[A-Z]|\\benv\\.[A-Z]|\\b(exec|execFile|execFileSync|spawn|spawnSync)\\(|this\\.spawn\\(|\\bfetch\\(|new URL\\("
+        }
+      ]
+    },
+    {
+      "id": "machine-setup-docs",
+      "title": "What fsa installs or checks changed: keep the README's \"One tool per machine\" section and its \"Not yet covered\" list in step",
+      "ref": "README.md, \"One tool per machine\"",
+      "when": [{ "paths": ["src/profiles.ts", "src/checks.ts", "src/commands/install.ts", "src/commands/doctor.ts"] }]
+    },
+    {
+      "id": "public-repo",
+      "title": "This repository is public: no machine names, addresses, home paths, keys, personal data or product internals",
+      "ref": "CLAUDE.md, \"This repository is public\"",
+      "when": [{ "addedLine": "/(Users|home)/[a-z]|\\b192\\.168\\.|\\b10\\.\\d+\\.\\d+\\.\\d+|\\.local\\b|sk-ant-[A-Za-z0-9]{6,}|@[a-z0-9-]+\\.(com|io|net)\\b" }]
+    }
+  ],
+  "examples": [
+    {
+      "name": "a new outside command",
+      "changes": ["src/tools/fmt.ts: const out = await execFile('newtool', ['--version']);"],
+      "expect": ["machine-need"],
+      "expectNot": ["machine-setup-docs", "public-repo"]
+    },
+    {
+      "name": "a new setting read",
+      "changes": ["src/models/index.ts: const url = settings.NEW_SERVICE_URL;"],
+      "expect": ["machine-need"]
+    },
+    {
+      "name": "a new doctor check",
+      "changes": ["src/checks.ts: export async function checkSomething() {}"],
+      "expect": ["machine-setup-docs"],
+      "expectNot": ["machine-need"]
+    },
+    {
+      "name": "a home path in a doc",
+      "changes": ["README.md: the clone lives in /Users/someone/code"],
+      "expect": ["public-repo"]
+    },
+    {
+      "name": "a wording change",
+      "changes": ["README.md: say it more clearly"],
+      "expect": [],
+      "expectNot": ["machine-need", "machine-setup-docs", "public-repo"]
+    }
+  ]
+}

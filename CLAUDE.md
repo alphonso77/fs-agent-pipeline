@@ -10,6 +10,7 @@ Every machine that takes part in the pipeline is set up with `fsa install`, chec
 - Never leave a step to be done by hand and remembered. If something truly can't be automated yet (a sign-in only a person can do, for example), `fsa doctor` must still check it and say how to fix it.
 - A new setting goes in the profile's template, with a note on what it is. `fsa install` writes the template only on a machine with no settings file yet, so the same change must also make `fsa doctor` check the setting, which is how an existing machine learns it is missing. (Having `install` add missing keys to an existing file, and `doctor` flag them, is planned.)
 - The README's "Not yet covered" list names what is still set up by hand. Shrink it; never add to it without a story to close the gap.
+- **It is checked:** `src/profiles.ts` declares every setting the code reads (`SETTING_KEYS`, `ENV_OVERRIDES`) and every outside command it runs (`COMMANDS`), each with its `fsa doctor` check. `test/needs.test.ts` scans `src/` and fails on anything undeclared or without a check, and the `machine-need` rule in `agents/checklist.json` flags such a change in review. When the test fails, declare the need and add its check; don't loosen the scan.
 
 ## This repository is public
 

@@ -9,6 +9,7 @@ function deps(over: Partial<CheckDeps> = {}): CheckDeps {
     nodeVersion: '24.1.0',
     canConnect: async () => true,
     fetch: (async () => new Response(JSON.stringify({ models: [{ name: 'm1' }] }), { status: 200 })) as typeof fetch,
+    commandPath: async (name) => `/usr/bin/${name}`,
     ...over,
   };
 }
@@ -84,6 +85,17 @@ describe('runChecks for the studio profile', () => {
       ['Ollama', 'pass'],
       ['Claude API key', 'fail'],
       ['Audit log database', 'warn'],
+      ['Command: git', 'pass'],
+      ['Command: gh', 'pass'],
+      ['Command: claude', 'pass'],
     ]);
+  });
+
+  it('fails on a missing required command and warns on a missing optional one, saying what it is for', async () => {
+    const results = await runChecks(getProfile('studio'), { ANTHROPIC_API_KEY: 'sk-ant-x' }, deps({ commandPath: async () => null }));
+    const byName = Object.fromEntries(results.map((r) => [r.name, r]));
+    assert.equal(byName['Command: git']!.status, 'fail');
+    assert.equal(byName['Command: gh']!.status, 'warn');
+    assert.match(byName['Command: gh']!.detail, /not found on the PATH\. Reads CI runs for triage/);
   });
 });

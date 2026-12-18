@@ -1,7 +1,10 @@
+import { constants } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { connect } from 'node:net';
+import { delimiter, join } from 'node:path';
 
 import type { Settings } from './config.js';
-import type { Profile } from './profiles.js';
+import { COMMANDS, type Profile } from './profiles.js';
 import { describeConfigError, loadModelsConfig } from './models/config.js';
 
 export type CheckStatus = 'pass' | 'warn' | 'fail';
@@ -18,15 +21,32 @@ export interface CheckDeps {
   /** Resolves true when a TCP connection to host:port opens within the timeout. */
   canConnect: (host: string, port: number, timeoutMs: number) => Promise<boolean>;
   nodeVersion: string;
+  /** Where an executable is on the PATH, or null when it isn't installed. */
+  commandPath: (name: string) => Promise<string | null>;
 }
 
 export const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
 const MIN_NODE_MAJOR = 22;
 const TIMEOUT_MS = 3000;
 
+/** Looks for an executable on the PATH, as a shell would. */
+async function realCommandPath(name: string): Promise<string | null> {
+  for (const dir of (process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
+    const path = join(dir, name);
+    try {
+      await access(path, constants.X_OK);
+      return path;
+    } catch {
+      // Not in this directory.
+    }
+  }
+  return null;
+}
+
 export const realDeps: CheckDeps = {
   fetch: globalThis.fetch,
   nodeVersion: process.versions.node,
+  commandPath: realCommandPath,
   canConnect: (host, port, timeoutMs) =>
     new Promise((resolve) => {
       const socket = connect({ host, port });
@@ -120,10 +140,22 @@ export async function checkModelsConfig(configDir: string): Promise<CheckResult>
   }
 }
 
+/** An outside command the code runs is installed (COMMANDS in src/profiles.ts). */
+export async function checkCommand(name: string, note: string, need: 'required' | 'optional', deps: CheckDeps): Promise<CheckResult> {
+  const check = `Command: ${name}`;
+  const path = await deps.commandPath(name);
+  if (path) return { name: check, status: 'pass', detail: path };
+  return { name: check, status: need === 'required' ? 'fail' : 'warn', detail: `not found on the PATH. ${note}` };
+}
+
 export async function runChecks(profile: Profile, settings: Settings, deps: CheckDeps): Promise<CheckResult[]> {
   const results: CheckResult[] = [checkNode(deps)];
   if (profile.needsOllama) results.push(await checkOllama(settings, deps));
   if (profile.needsAnthropicKey) results.push(checkAnthropicKey(settings));
   results.push(await checkAuditDb(settings, profile.needsAuditDb === 'required', deps));
+  for (const c of COMMANDS) {
+    const need = c.profiles[profile.name];
+    if (need) results.push(await checkCommand(c.name, c.note, need, deps));
+  }
   return results;
 }

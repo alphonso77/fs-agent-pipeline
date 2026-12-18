@@ -9,16 +9,18 @@ A role-specialized, multi-agent pipeline for the software development lifecycle,
 Every machine that takes part in the pipeline is set up, checked and run with one tool, `fsa`, and a profile for that machine:
 
 - **`fsa install`** sets the machine up. Today it creates the settings directory and the profile's settings file from a template; keys are filled in by hand.
-- **`fsa doctor`** checks it, and says what is missing or wrong and how to fix it. Today it checks Node.js, the local Ollama (on loopback), the Claude API key, the audit database and the model config.
+- **`fsa doctor`** checks it, and says what is missing or wrong and how to fix it. Today it checks Node.js, the local Ollama (on loopback), the Claude API key, the audit database, the model config, and that the outside commands the pipeline runs (`git`, `gh`, `claude`) are installed.
 - **`fsa run`** runs the pipeline's graphs.
 
 **The rule:** anything the pipeline needs on a machine (a setting, a key, a model, a service, a quiet window, a helper on another box) is created by `fsa install` and checked by `fsa doctor`, in the same change that starts needing it. Nothing is set up by hand and remembered. The goal is that a new machine, or a rebuilt one, is ready when `fsa install` and `fsa doctor` pass.
+
+`src/profiles.ts` declares everything the code needs from a machine, each with its `fsa doctor` check, and a test fails on anything undeclared (see CLAUDE.md).
 
 **Not yet covered** (set up by hand today; to be brought under `install` and `doctor`):
 
 - `models.json`, including its quiet windows;
 - the local models in Ollama, and which one stays resident;
-- the `gh` sign-in that CI triage uses, and the `claude` command the coding benchmark uses;
+- the `gh` sign-in that CI triage uses (`fsa doctor` checks that `gh` and `claude` are installed, not that `gh` is signed in);
 - the coding benchmark's grader on the CI machine;
 - `fsa` itself as a command on the machine's path.
 
