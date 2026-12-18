@@ -1,0 +1,157 @@
+{
+  "base": "origin/main",
+  "rules": [
+    {
+      "id": "machine-need",
+      "title": "A new setting, outside command or service: declare it in src/profiles.ts, and add its fsa doctor check (and fsa install step) in the same change",
+      "ref": "CLAUDE.md, \"One tool per machine\"; test/needs.test.ts",
+      "when": [
+        {
+          "paths": [
+            "src/**"
+          ],
+          "addedLine": "\\bsettings(\\.|\\[['\"])[A-Z]|\\benv\\.[A-Z]|\\b(exec|execFile|execFileSync|spawn|spawnSync)\\(|this\\.spawn\\(|\\bfetch\\(|new URL\\("
+        }
+      ]
+    },
+    {
+      "id": "machine-setup-docs",
+      "title": "What fsa installs or checks changed: keep the README's \"One tool per machine\" section and its \"Not yet covered\" list in step",
+      "ref": "README.md, \"One tool per machine\"",
+      "when": [
+        {
+          "paths": [
+            "src/profiles.ts",
+            "src/checks.ts",
+            "src/commands/install.ts",
+            "src/commands/doctor.ts"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "public-repo",
+      "title": "This repository is public: no machine names, addresses, home paths, keys, personal data or product internals",
+      "ref": "CLAUDE.md, \"This repository is public\"",
+      "when": [
+        {
+          "addedLine": "/(Users|home)/[a-z]|\\b[a-z0-9-]+\\.local\\b|\\.ts\\.net\\b|\\b192\\.168\\.\\d|(?<![\\w.])10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}(?![\\w.])|\\b172\\.(1[6-9]|2\\d|3[01])\\.\\d|\\b100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d+\\.\\d+|sk-ant-[A-Za-z0-9]{6,}|(?<![\\w.%+-])(?!noreply@|git@)[A-Za-z0-9._%+-]+@[a-z0-9-]+\\.(com|io|net|org|dev|ai)\\b"
+        }
+      ]
+    }
+  ],
+  "examples": [
+    {
+      "name": "a new outside command",
+      "changes": [
+        "src/tools/fmt.ts: const out = await execFile('newtool', ['--version']);"
+      ],
+      "expect": [
+        "machine-need"
+      ],
+      "expectNot": [
+        "machine-setup-docs",
+        "public-repo"
+      ]
+    },
+    {
+      "name": "a new setting read",
+      "changes": [
+        "src/models/index.ts: const url = settings.NEW_SERVICE_URL;"
+      ],
+      "expect": [
+        "machine-need"
+      ]
+    },
+    {
+      "name": "a new doctor check",
+      "changes": [
+        "src/checks.ts: export async function checkSomething() {}"
+      ],
+      "expect": [
+        "machine-setup-docs"
+      ],
+      "expectNot": [
+        "machine-need"
+      ]
+    },
+    {
+      "name": "a wording change",
+      "changes": [
+        "README.md: say it more clearly"
+      ],
+      "expect": [],
+      "expectNot": [
+        "machine-need",
+        "machine-setup-docs",
+        "public-repo"
+      ]
+    },
+    {
+      "name": "a home path in a doc",
+      "changes": [
+        "README.md: the clone lives in /Users/someone/code"
+      ],
+      "expect": [
+        "public-repo"
+      ]
+    },
+    {
+      "name": "a tailnet address",
+      "changes": [
+        "docs/setup.md: ssh to 100.101.102.103"
+      ],
+      "expect": [
+        "public-repo"
+      ]
+    },
+    {
+      "name": "a tailnet host name",
+      "changes": [
+        "docs/setup.md: reach it at box.tail1234.ts.net"
+      ],
+      "expect": [
+        "public-repo"
+      ]
+    },
+    {
+      "name": "a private network address",
+      "changes": [
+        "docs/setup.md: the database is at 172.20.0.5"
+      ],
+      "expect": [
+        "public-repo"
+      ]
+    },
+    {
+      "name": "a LAN host name",
+      "changes": [
+        "docs/setup.md: ssh buildbox.local"
+      ],
+      "expect": [
+        "public-repo"
+      ]
+    },
+    {
+      "name": "a person's email",
+      "changes": [
+        "docs/setup.md: ask someone@example.com"
+      ],
+      "expect": [
+        "public-repo"
+      ]
+    },
+    {
+      "name": "the state directory, a git remote and the commit trailer",
+      "changes": [
+        "README.md: results go to ~/.local/state/fsa/benchmarks",
+        "README.md: clone git@github.com:owner/repo.git",
+        "README.md: Co-Authored-By: Claude <noreply@anthropic.com>"
+      ],
+      "expect": [],
+      "expectNot": [
+        "public-repo"
+      ]
+    }
+  ]
+}

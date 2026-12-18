@@ -16,6 +16,7 @@ const upDeps: CheckDeps = {
   nodeVersion: '24.0.0',
   canConnect: async () => true,
   fetch: (async () => new Response('{"models":[{"name":"m"}]}')) as typeof fetch,
+  commandPath: async (name) => `/usr/bin/${name}`,
 };
 
 function collect(): { lines: string[]; print: (l: string) => void } {
