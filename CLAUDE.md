@@ -8,7 +8,7 @@ Every machine that takes part in the pipeline is set up with `fsa install`, chec
 
 - **A change that needs something new on a machine is not finished until `fsa install` sets it up and `fsa doctor` checks it, in the same PR.** That covers a setting or key, a model, a service, a command-line tool, a quiet window, or a helper on another machine.
 - Never leave a step to be done by hand and remembered. If something truly can't be automated yet (a sign-in only a person can do, for example), `fsa doctor` must still check it and say how to fix it.
-- A new setting goes in the profile's template (`fsa install` writes it), with a note on what it is.
+- A new setting goes in the profile's template, with a note on what it is. `fsa install` writes the template only on a machine with no settings file yet, so the same change must also make `fsa doctor` check the setting, which is how an existing machine learns it is missing. (Having `install` add missing keys to an existing file, and `doctor` flag them, is planned.)
 - The README's "Not yet covered" list names what is still set up by hand. Shrink it; never add to it without a story to close the gap.
 
 ## This repository is public
@@ -25,5 +25,5 @@ Every machine that takes part in the pipeline is set up with `fsa install`, chec
 - **Stacked PRs:** before the parent of a stack is merged, retarget the child PR to `main`; deleting the parent's branch can close the child instead of retargeting it.
 - **Tests:** every behavior change comes with tests. Dependencies that reach outside the process (model APIs, Ollama, git, `gh`, the file system, child processes) are injected, so tests use fakes and never call a real model.
 - **Models:** never run anything against a real model API or the local model as part of tests. Live checks are deliberate, small, and named in the PR.
-- **The local model** does text work only (summaries, drafts, log triage); it does not review or write code. Local calls pause across the configured quiet windows, and `fsa run` keeps the resident model loaded however a run ends.
+- **The local model** does text work only (summaries, drafts, log triage); it does not review or write code. Local calls pause across the configured quiet windows. `fsa run` puts the resident model back when a run used another local model, and after a run that died, however the run ends.
 - **Writing:** American English (behavior, color, license) in code, docs, commits and PRs.
